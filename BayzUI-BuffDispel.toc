@@ -1,0 +1,56 @@
+## Interface: 16001
+## Title: BayzUI - Buff & Dispel
+## Title-enUS: BayzUI - Buff & Dispel
+## Title-koKR: BayzUI - Buff & Dispel
+## Title-deDE: BayzUI - Buff & Dispel
+## Title-frFR: BayzUI - Buff & Dispel
+## Title-esES: BayzUI - Buff & Dispel
+## Title-esMX: BayzUI - Buff & Dispel
+## Title-ruRU: BayzUI - Buff & Dispel
+## Title-zhCN: BayzUI - Buff & Dispel
+## Title-zhTW: BayzUI - Buff & Dispel
+## Notes: One-click party & raid buffs and debuff cleanse assistant. (/bzbd)
+## Notes-enUS: One-click party & raid buffs and debuff cleanse assistant. (/bzbd)
+## Notes-koKR: 파티·공격대 버프와 디버프 해제를 마우스 클릭만으로 간편하게 시전하는 버프·해제 보조 애드온입니다. (/bzbd, /버프해제)
+## Notes-deDE: Ein-Klick-Assistent für Gruppen-Buffs und Debuff-Reinigung. (/bzbd)
+## Notes-frFR: Assistant en un clic pour les améliorations de groupe et la dissipation des affaiblissements. (/bzbd)
+## Notes-esES: Asistente de un clic para beneficios de grupo y disipación de perjuicios. (/bzbd)
+## Notes-esMX: Asistente de un clic para beneficios de grupo y disipación de perjuicios. (/bzbd)
+## Notes-ruRU: Помощник в один клик для наложения баффов и снятия дебаффов. (/bzbd)
+## Notes-zhCN: 小队与团队一键施放增益与驱散减益助手。(/bzbd)
+## Notes-zhTW: 小隊與團隊一鍵施放增益與驅散減益助手。(/bzbd)
+## X-License: GPL-3.0
+## X-Website: https://github.com/BayzUI/BayzUI-BuffDispel
+## Author: BayzUI
+## Version: 1.0.0
+## Category: BayzUI
+## X-Donate: https://buymeacoffee.com/qqhrqqhr2
+## IconTexture: Interface\AddOns\BayzUI-BuffDispel\Media\Icon
+## AddonCompartmentFunc: BayzUI_BuffDispel_OnAddonCompartmentClick
+## X-Curse-Project-ID: 1755568
+## OptionalDeps: BayzUI-Data
+## SavedVariables: BayzUI_BuffDispelDB, BayzUI_SharedData, BayzUI_ShareStore_BuffDispel
+
+Libs\BayzUIGamePad\GamePad.lua
+Libs\BayzUISkin\Skin.lua
+Libs\BayzUIShare\Share.lua
+Libs\BayzUIKit\Kit.lua
+Libs\BayzUISettings\Settings.lua
+Core\Locales.lua
+Core\UIKit.lua
+Data\Spells.lua
+Data\TalentBuilds.lua
+Core\Init.lua
+Modules\SpellBook.lua
+Modules\Auras.lua
+Modules\Planner.lua
+Modules\Sequence.lua
+Modules\Cells.lua
+Modules\SpellUprank.lua
+Modules\TrainerSpells.lua
+Modules\TalentBuilds.lua
+UI\MicroBoard.lua
+UI\LanguageDropdown.lua
+UI\SpellsByLevel.lua
+UI\OptionsWindow.lua
+Modules\Engine.lua

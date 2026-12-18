@@ -1,0 +1,1323 @@
+local ADDON_NAME, ns = ...
+local type, pairs, ipairs, next, pcall, xpcall, select, tonumber, tostring, setmetatable =
+    type, pairs, ipairs, next, pcall, xpcall, select, tonumber, tostring, setmetatable
+local floor, huge, min, max = math.floor, math.huge, math.min, math.max
+local sort, remove = table.sort, table.remove
+local unpack = unpack or table.unpack
+local co_create, co_resume, co_status, co_running, co_yield =
+    coroutine.create, coroutine.resume, coroutine.status, coroutine.running, coroutine.yield
+
+local LIB_VERSION = 3
+
+local lib = _G.BayzUIKit
+if type(lib) ~= "table" then
+    lib = {}
+    _G.BayzUIKit = lib
+end
+if type(ns) == "table" then ns.Kit = lib end
+if type(lib.hosts) ~= "table" then lib.hosts = {} end
+if type(ADDON_NAME) == "string" then lib.hosts[ADDON_NAME] = LIB_VERSION end
+if (tonumber(lib.version) or 0) >= LIB_VERSION then return end
+lib.version = LIB_VERSION
+lib.owner = type(ADDON_NAME) == "string" and ADDON_NAME or nil
+
+local S = lib._state
+if type(S) ~= "table" then
+    S = {}
+    lib._state = S
+end
+
+local function field(t, name)
+    local v = t[name]
+    if type(v) ~= "table" then
+        v = {}
+        t[name] = v
+    end
+    return v
+end
+
+local WEAK_KEYS = { __mode = "k" }
+local function weakField(t, name)
+    local v = t[name]
+    if type(v) ~= "table" then
+        v = setmetatable({}, WEAK_KEYS)
+        t[name] = v
+    end
+    return v
+end
+
+local function report(err)
+    local get = geterrorhandler
+    local handler = type(get) == "function" and get() or nil
+    if type(handler) == "function" then pcall(handler, err) end
+    return err
+end
+
+local XPCALL_ARGS
+do
+    local ok, v = xpcall(function(a) return a end, report, true)
+    XPCALL_ARGS = ok and v == true
+end
+
+local function safecall(fn, ...)
+    if type(fn) ~= "function" then return false end
+    local n = select("#", ...)
+    if n == 0 then return xpcall(fn, report) end
+    if XPCALL_ARGS then return xpcall(fn, report, ...) end
+    local args = { ... }
+    return xpcall(function() return fn(unpack(args, 1, n)) end, report)
+end
+
+lib.SafeCall = safecall
+
+local function now()
+    local f = GetTime
+    if type(f) == "function" then
+        local ok, t = pcall(f)
+        if ok and type(t) == "number" then return t end
+    end
+    return 0
+end
+
+local function clockMs()
+    local f = debugprofilestop
+    if type(f) == "function" then
+        local ok, t = pcall(f)
+        if ok and type(t) == "number" then return t end
+    end
+    return now() * 1000
+end
+
+local function gameFn(space, name, legacy)
+    local t = _G[space]
+    local f = type(t) == "table" and t[name] or nil
+    if type(f) ~= "function" and legacy then f = _G[legacy] end
+    if type(f) == "function" then return f end
+    return nil
+end
+
+local function isSecret(v)
+    local check = issecretvalue
+    if type(check) == "function" then
+        local ok, r = pcall(check, v)
+        if ok and r then return true end
+    end
+    if type(v) == "table" then
+        local tcheck = issecrettable
+        if type(tcheck) == "function" then
+            local ok, r = pcall(tcheck, v)
+            if ok and r then return true end
+        end
+    end
+    return false
+end
+
+local function num(v)
+    if isSecret(v) then return nil end
+    local t = type(v)
+    if t == "string" then
+        v = tonumber(v)
+        t = type(v)
+    end
+    if t ~= "number" or v ~= v or v == huge or v == -huge then return nil end
+    return v
+end
+
+local function str(v)
+    if isSecret(v) then return nil end
+    local t = type(v)
+    if t == "string" then return v end
+    if t == "number" and v == v then return tostring(v) end
+    return nil
+end
+
+local function bool(v)
+    if isSecret(v) then return nil end
+    local t = type(v)
+    if t == "boolean" then return v end
+    if t == "number" and v == v then return v ~= 0 end
+    return nil
+end
+
+local function validKey(k)
+    if isSecret(k) or k == nil then return false end
+    if type(k) == "number" and k ~= k then return false end
+    return true
+end
+
+lib.IsSecret = isSecret
+lib.Num = num
+lib.Str = str
+lib.Bool = bool
+
+local Tri = type(lib.Tri) == "table" and lib.Tri or {}
+lib.Tri = Tri
+
+Tri.Of = bool
+function Tri.IsTrue(v) return bool(v) == true end
+function Tri.IsFalse(v) return bool(v) == false end
+function Tri.Known(v) return bool(v) ~= nil end
+function Tri.Not(v)
+    local b = bool(v)
+    if b == nil then return nil end
+    return not b
+end
+
+function Tri.And(...)
+    local unknown = false
+    for i = 1, select("#", ...) do
+        local b = bool((select(i, ...)))
+        if b == false then return false end
+        if b == nil then unknown = true end
+    end
+    if unknown then return nil end
+    return true
+end
+
+function Tri.Or(...)
+    local unknown = false
+    for i = 1, select("#", ...) do
+        local b = bool((select(i, ...)))
+        if b == true then return true end
+        if b == nil then unknown = true end
+    end
+    if unknown then return nil end
+    return false
+end
+
+function Tri.Keep(new, last)
+    local b = bool(new)
+    if b ~= nil then return b end
+    return bool(last)
+end
+
+local function plainValue(v)
+    if isSecret(v) then return nil end
+    local t = type(v)
+    if t == "boolean" or t == "string" then return v end
+    if t == "number" and v == v then return v end
+    return nil
+end
+
+function lib.Facts(maxAge)
+    local store = { values = {}, at = {} }
+    local limit = num(maxAge)
+    if limit and limit <= 0 then limit = nil end
+    local function get(_, key)
+        if not validKey(key) then return nil end
+        local v = store.values[key]
+        if v == nil then return nil end
+        local age = now() - (store.at[key] or 0)
+        if age < 0 then age = 0 end
+        if limit and age > limit then
+            store.values[key], store.at[key] = nil, nil
+            return nil
+        end
+        return v, age
+    end
+    store.Get = get
+    store.Set = function(_, key, v)
+        if not validKey(key) then return nil end
+        local p = plainValue(v)
+        if p == nil then return (get(nil, key)) end
+        store.values[key], store.at[key] = p, now()
+        return p
+    end
+    store.Forget = function(_, key)
+        if validKey(key) then store.values[key], store.at[key] = nil, nil end
+    end
+    store.Wipe = function()
+        store.values, store.at = {}, {}
+    end
+    return store
+end
+
+local EV = field(S, "events")
+field(EV, "subs")
+field(EV, "registered")
+field(EV, "unitFrames")
+field(EV, "unitSubs")
+field(EV, "unitMode")
+weakField(EV, "frameHandlers")
+weakField(EV, "hooked")
+
+local function isFrameNow(t)
+    return type(t.RegisterEvent) == "function" and type(t.UnregisterEvent) == "function"
+        and type(t.SetScript) == "function"
+end
+local function isFrame(t)
+    if type(t) ~= "table" or isSecret(t) then return false end
+    local ok, r = pcall(isFrameNow, t)
+    return ok and r == true
+end
+
+local function addSub(map, event, owner, fn)
+    local old, list, replaced = map[event], {}, false
+    if old then
+        for i = 1, #old do
+            local s = old[i]
+            if s.owner == owner then
+                s.fn = nil
+                if not replaced then
+                    list[#list + 1] = { owner = owner, fn = fn }
+                    replaced = true
+                end
+            elseif s.fn then
+                list[#list + 1] = s
+            end
+        end
+    end
+    if not replaced then list[#list + 1] = { owner = owner, fn = fn } end
+    map[event] = list
+end
+
+local function dropSub(map, event, owner)
+    local old = map[event]
+    if not old then return false end
+    local list, found = {}, false
+    for i = 1, #old do
+        local s = old[i]
+        if s.owner == owner then
+            s.fn = nil
+            found = true
+        elseif s.fn then
+            list[#list + 1] = s
+        end
+    end
+    map[event] = list[1] and list or nil
+    return found
+end
+
+local function handOut(list, event, ...)
+    for i = 1, #list do
+        local s = list[i]
+        if s.fn then safecall(s.fn, s.owner, event, ...) end
+    end
+end
+
+lib._SharedEvent = function(event, ...)
+    local list = EV.subs[event]
+    if list then handOut(list, event, ...) end
+end
+
+lib._UnitEvent = function(unit, event, ...)
+    local byEvent = EV.unitSubs[unit]
+    local list = byEvent and byEvent[event]
+    if not list then return end
+    local mode = EV.unitMode[unit]
+    if mode and mode[event] == "filter" then
+        local u = ...
+        if isSecret(u) or u ~= unit then return end
+    end
+    handOut(list, event, ...)
+end
+
+lib._FrameEvent = function(frame, event, ...)
+    local handlers = EV.frameHandlers[frame]
+    local h = handlers and handlers[event]
+    if not h then return end
+    if h.units then
+        local u = ...
+        if isSecret(u) or u == nil or not h.units[u] then return end
+    end
+    safecall(h.fn, frame, event, ...)
+end
+
+local function sharedEvent(_, event, ...)
+    local f = lib._SharedEvent
+    if f then f(event, ...) end
+end
+local function frameDispatch(frame, event, ...)
+    local f = lib._FrameEvent
+    if f then f(frame, event, ...) end
+end
+
+local function newFrame()
+    if type(CreateFrame) ~= "function" then return nil end
+    local ok, f = pcall(CreateFrame, "Frame")
+    if ok and type(f) == "table" then return f end
+    return nil
+end
+
+local function sharedFrame()
+    local f = EV.frame
+    if not f then
+        f = newFrame()
+        if not f then return nil end
+        EV.frame = f
+        pcall(f.SetScript, f, "OnEvent", sharedEvent)
+    end
+    return f
+end
+
+local function unitFrame(unit)
+    local f = EV.unitFrames[unit]
+    if not f then
+        f = newFrame()
+        if not f then return nil end
+        EV.unitFrames[unit] = f
+        pcall(f.SetScript, f, "OnEvent", function(_, event, ...)
+            local fn = lib._UnitEvent
+            if fn then fn(unit, event, ...) end
+        end)
+    end
+    return f
+end
+
+local function validEvent(event)
+    return not isSecret(event) and type(event) == "string" and event ~= ""
+end
+
+local function unitList(units)
+    if isSecret(units) then return nil end
+    local list = {}
+    if type(units) == "string" then
+        if units ~= "" then list[1] = units end
+    elseif type(units) == "table" then
+        local ok = pcall(function()
+            for i = 1, 40 do
+                local u = units[i]
+                if isSecret(u) or type(u) ~= "string" then break end
+                if u ~= "" then list[#list + 1] = u end
+            end
+        end)
+        if not ok then return nil end
+    end
+    if not list[1] then return nil end
+    return list
+end
+
+local function frameOn(frame, event, fn, units)
+    local ok, filter = false, nil
+    if units then
+        if #units <= 2 and type(frame.RegisterUnitEvent) == "function" then
+            ok = pcall(frame.RegisterUnitEvent, frame, event, units[1], units[2])
+        end
+        if not ok then
+
+            ok = pcall(frame.RegisterEvent, frame, event)
+            if ok then
+                filter = {}
+                for _, u in ipairs(units) do filter[u] = true end
+            end
+        end
+    else
+        ok = pcall(frame.RegisterEvent, frame, event)
+    end
+    if not ok then return false end
+    local handlers = EV.frameHandlers[frame]
+    if not handlers then
+        handlers = {}
+        EV.frameHandlers[frame] = handlers
+    end
+    handlers[event] = { fn = fn, units = filter }
+    if not EV.hooked[frame] then
+        local okGet, cur = false, nil
+        if type(frame.GetScript) == "function" then okGet, cur = pcall(frame.GetScript, frame, "OnEvent") end
+        if okGet and cur ~= nil and type(frame.HookScript) == "function" then
+            pcall(frame.HookScript, frame, "OnEvent", frameDispatch)
+        else
+            pcall(frame.SetScript, frame, "OnEvent", frameDispatch)
+        end
+        EV.hooked[frame] = true
+    end
+    return true
+end
+
+function lib.On(target, event, fn)
+    if not validKey(target) or not validEvent(event) or type(fn) ~= "function" then return false end
+    if isFrame(target) then return frameOn(target, event, fn, nil) end
+    local f = sharedFrame()
+    if not f then return false end
+    if not EV.registered[event] then
+        if not pcall(f.RegisterEvent, f, event) then return false end
+        EV.registered[event] = true
+    end
+    addSub(EV.subs, event, target, fn)
+    return true
+end
+
+local function dropUnitSub(unit, event, owner)
+    local byEvent = EV.unitSubs[unit]
+    if not (byEvent and dropSub(byEvent, event, owner)) then return false end
+    if not byEvent[event] then
+        local f = EV.unitFrames[unit]
+        if f then pcall(f.UnregisterEvent, f, event) end
+        local mode = EV.unitMode[unit]
+        if mode then mode[event] = nil end
+    end
+    return true
+end
+
+function lib.OnUnit(target, event, units, fn)
+    if not validKey(target) or not validEvent(event) or type(fn) ~= "function" then return false end
+    local list = unitList(units)
+    if not list then return false end
+    if isFrame(target) then return frameOn(target, event, fn, list) end
+    local wanted = {}
+    for _, u in ipairs(list) do wanted[u] = true end
+
+    for unit in pairs(EV.unitSubs) do
+        if not wanted[unit] then dropUnitSub(unit, event, target) end
+    end
+    local any = false
+    for _, unit in ipairs(list) do
+        local f = unitFrame(unit)
+        if f then
+            local mode = field(EV.unitMode, unit)
+            if not mode[event] then
+                local ok = type(f.RegisterUnitEvent) == "function" and pcall(f.RegisterUnitEvent, f, event, unit)
+                if ok then
+                    mode[event] = "unit"
+                elseif pcall(f.RegisterEvent, f, event) then
+                    mode[event] = "filter"
+                end
+            end
+            if mode[event] then
+                addSub(field(EV.unitSubs, unit), event, target, fn)
+                any = true
+            end
+        end
+    end
+    return any
+end
+
+function lib.Off(target, event)
+    if not validKey(target) or not validEvent(event) then return false end
+    if isFrame(target) then
+        local handlers = EV.frameHandlers[target]
+        if not (handlers and handlers[event]) then return false end
+        handlers[event] = nil
+        pcall(target.UnregisterEvent, target, event)
+        return true
+    end
+    local removed = dropSub(EV.subs, event, target)
+    if removed and not EV.subs[event] and EV.registered[event] then
+        EV.registered[event] = nil
+        local f = EV.frame
+        if f then pcall(f.UnregisterEvent, f, event) end
+    end
+    for unit in pairs(EV.unitSubs) do
+        if dropUnitSub(unit, event, target) then removed = true end
+    end
+    return removed
+end
+
+local OWNERS = field(S, "owners")
+local OWNER_COMBAT = field(OWNERS, "combat")
+local OWNER_ITEMS = field(OWNERS, "items")
+
+local CQ = field(S, "combat")
+field(CQ, "list")
+field(CQ, "keys")
+
+function lib.InCombat()
+    local f = InCombatLockdown
+    if type(f) ~= "function" then return false end
+    local ok, r = pcall(f)
+    if not ok then return false end
+    if isSecret(r) then return true end
+    return r and true or false
+end
+
+local function regenEvent()
+    local f = lib._CombatEnded
+    if f then f() end
+end
+
+local function watchCombatEnd()
+    if CQ.list[1] then
+        lib.On(OWNER_COMBAT, "PLAYER_REGEN_ENABLED", regenEvent)
+    else
+        lib.Off(OWNER_COMBAT, "PLAYER_REGEN_ENABLED")
+    end
+end
+
+local function drain()
+    if CQ.draining then return end
+    CQ.draining = true
+    while CQ.list[1] do
+        if lib.InCombat() then break end
+        local e = remove(CQ.list, 1)
+        if e.key ~= nil and CQ.keys[e.key] == e then CQ.keys[e.key] = nil end
+        safecall(e.fn)
+    end
+    CQ.draining = false
+    watchCombatEnd()
+end
+lib._CombatEnded = drain
+
+function lib.AfterCombat(key, fn)
+    if type(fn) ~= "function" then return nil end
+    if key ~= nil and not validKey(key) then return nil end
+    local e = key ~= nil and CQ.keys[key] or nil
+    if e then e.fn = fn end
+    if CQ.draining or lib.InCombat() then
+        if not e then
+            e = { key = key, fn = fn }
+            CQ.list[#CQ.list + 1] = e
+            if key ~= nil then CQ.keys[key] = e end
+            if not CQ.draining then watchCombatEnd() end
+        end
+        return false
+    end
+
+    if CQ.list[1] then drain() end
+    if not e then safecall(fn) end
+    return true
+end
+
+function lib.CancelAfterCombat(key)
+    if not validKey(key) then return false end
+    local e = CQ.keys[key]
+    if not e then return false end
+    CQ.keys[key] = nil
+    for i = 1, #CQ.list do
+        if CQ.list[i] == e then
+            remove(CQ.list, i)
+            break
+        end
+    end
+    if not CQ.draining then watchCombatEnd() end
+    return true
+end
+
+function lib.IsForever()
+    if S.forever ~= nil then return S.forever end
+    local f = GetBuildInfo
+    if type(f) ~= "function" then return false end
+    local ok, _, _, _, iface = pcall(f)
+    iface = ok and num(iface) or nil
+    if not iface then return false end
+    S.forever = iface >= 16000 and iface <= 16999
+    return S.forever
+end
+
+local SC = field(S, "sched")
+field(SC, "dlist")
+field(SC, "dkeys")
+field(SC, "jobs")
+field(SC, "jobKeys")
+
+local BUDGET, COMBAT_BUDGET, MAX_BUDGET = 3, 1, 50
+
+local function driverTick()
+    local f = lib._Tick
+    if f then f() end
+end
+
+local function driver()
+    local f = SC.driver
+    if not f then
+        f = newFrame()
+        if not f then return nil end
+        SC.driver = f
+        pcall(f.Hide, f)
+        pcall(f.SetScript, f, "OnUpdate", driverTick)
+    end
+    return f
+end
+
+local function wake()
+    local f = driver()
+    if f then
+        pcall(f.Show, f)
+        return
+    end
+
+    local after = C_Timer and C_Timer.After
+    if type(after) ~= "function" or not pcall(after, 0, driverTick) then driverTick() end
+end
+
+function lib.Defer(key, fn)
+    if type(fn) ~= "function" then return false end
+    if key ~= nil and not validKey(key) then return false end
+    if key ~= nil then
+        local e = SC.dkeys[key]
+        if e then
+            e.fn = fn
+            return true
+        end
+    end
+    local e = { key = key, fn = fn }
+    SC.dlist[#SC.dlist + 1] = e
+    if key ~= nil then SC.dkeys[key] = e end
+    wake()
+    return true
+end
+
+local function budget(v)
+    v = num(v)
+    if not v or v <= 0 then return nil end
+    return min(v, MAX_BUDGET)
+end
+
+local function budgetOf(job, combat)
+    if combat then return job.combatBudget or COMBAT_BUDGET end
+    return job.budget or BUDGET
+end
+
+local function readOpt(t, name)
+    local ok, v = pcall(function() return t[name] end)
+    if ok then return v end
+    return nil
+end
+local function writeOpt(t, name, v)
+    return (pcall(function() t[name] = v end))
+end
+
+function lib.Job(key, fn, opts)
+    if type(fn) ~= "function" then return nil end
+    if key ~= nil and not validKey(key) then return nil end
+    if key ~= nil and SC.jobKeys[key] then return nil end
+    if isSecret(opts) or type(opts) ~= "table" then opts = nil end
+    local done = opts and readOpt(opts, "done")
+    local job = {
+        key = key,
+        co = co_create(fn),
+        budget = opts and budget(readOpt(opts, "budget")) or nil,
+        combatBudget = opts and budget(readOpt(opts, "combatBudget")) or nil,
+        done = type(done) == "function" and done or nil,
+    }
+
+    job.interactive = opts and readOpt(opts, "interactive") == true
+    if job.interactive and not SC.running then
+        local i = 1
+        while SC.jobs[i] and SC.jobs[i].interactive do i = i + 1 end
+        table.insert(SC.jobs, i, job)
+    else
+        SC.jobs[#SC.jobs + 1] = job
+    end
+    if key ~= nil then SC.jobKeys[key] = job end
+    wake()
+    return true
+end
+
+function lib.JobBusy(key)
+    return validKey(key) and SC.jobKeys[key] ~= nil or false
+end
+
+function lib.CancelJob(key)
+    if not validKey(key) then return false end
+    local job = SC.jobKeys[key]
+    if not job then return false end
+    SC.jobKeys[key] = nil
+    job.cancelled = true
+    if SC.running ~= job.co then
+        for i = 1, #SC.jobs do
+            if SC.jobs[i] == job then
+                remove(SC.jobs, i)
+                break
+            end
+        end
+    end
+    return true
+end
+
+function lib.Pause()
+    local cur = SC.running
+    if not cur or co_running() ~= cur then return false end
+    if clockMs() < (SC.deadline or 0) then return false end
+    co_yield()
+    return true
+end
+
+local function dropJob(job)
+    for i = 1, #SC.jobs do
+        if SC.jobs[i] == job then
+            remove(SC.jobs, i)
+            break
+        end
+    end
+    if job.key ~= nil and SC.jobKeys[job.key] == job then SC.jobKeys[job.key] = nil end
+end
+
+local function runJobs()
+    local jobs = SC.jobs
+    if not jobs[1] then return end
+    local combat = lib.InCombat()
+    local cap = 0
+    for i = 1, #jobs do cap = max(cap, budgetOf(jobs[i], combat)) end
+    local share = _G.BayzUI_Share
+    if share and share.WorkBudget then cap = min(cap, share.WorkBudget("kit", combat)) end
+    local stop = clockMs() + cap
+    local i = 1
+    while SC.jobs[i] do
+        local job = SC.jobs[i]
+        if job.cancelled then
+            dropJob(job)
+        else
+            local t = clockMs()
+            if t >= stop then break end
+            SC.running, SC.deadline = job.co, min(t + budgetOf(job, combat), stop)
+            local ok, result = co_resume(job.co)
+            SC.running = nil
+            if job.cancelled then
+                dropJob(job)
+            elseif not ok or co_status(job.co) == "dead" then
+                dropJob(job)
+                if not ok then report(result) end
+                if job.done then safecall(job.done, ok, result) end
+            else
+                i = i + 1
+            end
+        end
+    end
+end
+
+lib._Tick = function()
+    local list = SC.dlist
+    if list[1] then
+        SC.dlist, SC.dkeys = {}, {}
+        for i = 1, #list do safecall(list[i].fn) end
+    end
+    runJobs()
+    if not SC.dlist[1] and not SC.jobs[1] then
+        local f = SC.driver
+        if f then pcall(f.Hide, f) end
+    end
+end
+
+local Items = type(lib.Items) == "table" and lib.Items or {}
+lib.Items = Items
+
+local IT = field(S, "items")
+field(IT, "seen")
+field(IT, "full")
+field(IT, "inst")
+field(IT, "missing")
+field(IT, "asked")
+field(IT, "pending")
+field(IT, "waiters")
+field(IT, "ready")
+
+local GIVE_UP = 60
+local FLUSH_KEY = "BayzUIKit.items"
+
+local function itemID(v)
+    if isSecret(v) then return nil end
+    if type(v) == "string" then
+        v = tonumber(v) or tonumber(v:match("item:(%d+)") or "")
+    end
+    if type(v) ~= "number" or v ~= v or v < 1 or v > 2147483647 or v ~= floor(v) then return nil end
+    return v
+end
+
+local function plainText(v)
+    if isSecret(v) or type(v) ~= "string" then return nil end
+    return v
+end
+local function iconOf(v)
+    if isSecret(v) then return nil end
+    if type(v) == "number" and v == v then return v end
+    if type(v) == "string" and v ~= "" then return v end
+    return nil
+end
+local function put(info, key, v)
+    if v ~= nil then info[key] = v end
+end
+
+local function readItem(id)
+    local info = IT.seen[id]
+    if not info then
+        info = { id = id }
+        IT.seen[id] = info
+    end
+    if IT.full[id] then return info end
+    if not IT.inst[id] then
+        local f = gameFn("C_Item", "GetItemInfoInstant", "GetItemInfoInstant")
+        if f then
+            local ok, rid, _, _, equipLoc, icon, classID, subClassID = pcall(f, id)
+            if ok and rid ~= nil then
+                put(info, "equipLoc", plainText(equipLoc))
+                put(info, "icon", iconOf(icon))
+                put(info, "classID", num(classID))
+                put(info, "subClassID", num(subClassID))
+                IT.inst[id] = true
+            end
+        end
+    end
+    local check = gameFn("C_Item", "IsItemDataCachedByID")
+    local hit = false
+    if check then
+        local ok, value = pcall(check, id)
+        hit = ok and bool(value) == true
+    end
+    local catalog = _G.BayzUICatalogV1
+    local f = hit and gameFn("C_Item", "GetItemInfo", "GetItemInfo") or (catalog and catalog.info)
+    if f then
+        local ok, name, link, quality, itemLevel, _, _, _, stackCount, equipLoc, icon, sellPrice, classID, subClassID, bindType =
+            pcall(f, id)
+        name = ok and str(name) or nil
+        if name and name ~= "" then
+            info.name = name
+            put(info, "link", str(link))
+            put(info, "quality", num(quality))
+            put(info, "itemLevel", num(itemLevel))
+            put(info, "stackCount", num(stackCount))
+            put(info, "equipLoc", plainText(equipLoc))
+            put(info, "icon", iconOf(icon))
+            put(info, "sellPrice", num(sellPrice))
+            put(info, "classID", num(classID))
+            put(info, "subClassID", num(subClassID))
+            put(info, "bindType", num(bindType))
+            IT.full[id] = true
+            return info
+        end
+    end
+    if not hit then return info end
+
+    if not info.name then
+        local g = gameFn("C_Item", "GetItemNameByID")
+        local ok, name = false, nil
+        if g then ok, name = pcall(g, id) end
+        name = ok and str(name) or nil
+        if name and name ~= "" then info.name = name end
+    end
+    if info.quality == nil then
+        local g = gameFn("C_Item", "GetItemQualityByID")
+        local ok, q = false, nil
+        if g then ok, q = pcall(g, id) end
+        put(info, "quality", ok and num(q) or nil)
+    end
+    if info.icon == nil then
+        local g = gameFn("C_Item", "GetItemIconByID", "GetItemIcon")
+        local ok, icon = false, nil
+        if g then ok, icon = pcall(g, id) end
+        put(info, "icon", ok and iconOf(icon) or nil)
+    end
+    if info.stackCount == nil then
+        local g = gameFn("C_Item", "GetItemMaxStackSizeByID")
+        local ok, n = false, nil
+        if g then ok, n = pcall(g, id) end
+        put(info, "stackCount", ok and num(n) or nil)
+    end
+    return info
+end
+
+local function flushReady()
+    local f = lib._ItemsFlush
+    if f then f() end
+end
+
+local function itemEvent(_, event, rawID, success)
+    local f = lib._ItemEvent
+    if f then f(event, rawID, success) end
+end
+
+local function itemsRetry()
+    IT.timer = nil
+    local f = lib._ItemsRetry
+    if f then f() end
+end
+
+local function listen()
+    local want = next(IT.pending) ~= nil
+    if want and not IT.listening then
+        IT.listening = true
+        lib.On(OWNER_ITEMS, "ITEM_DATA_LOAD_RESULT", itemEvent)
+        lib.On(OWNER_ITEMS, "GET_ITEM_INFO_RECEIVED", itemEvent)
+    elseif not want and IT.listening then
+        IT.listening = nil
+        lib.Off(OWNER_ITEMS, "ITEM_DATA_LOAD_RESULT")
+        lib.Off(OWNER_ITEMS, "GET_ITEM_INFO_RECEIVED")
+    end
+
+    if want and not IT.timer then
+        local after = C_Timer and C_Timer.After
+        if type(after) == "function" then
+            IT.timer = true
+            if not pcall(after, GIVE_UP, itemsRetry) then IT.timer = nil end
+        end
+    end
+end
+
+local function settle(id)
+    IT.pending[id] = nil
+    local w = IT.waiters[id]
+    if w and next(w) ~= nil then
+        IT.ready[id] = true
+        lib.Defer(FLUSH_KEY, flushReady)
+    elseif w then
+        IT.waiters[id] = nil
+    end
+    listen()
+end
+
+function Items.Get(itemID_)
+    local id = itemID(itemID_)
+    if not id then return nil, "missing" end
+    local info = readItem(id)
+    if info.name then
+        IT.missing[id] = nil
+
+        if IT.pending[id] or IT.waiters[id] then settle(id) end
+        return info, "ok"
+    end
+    if IT.missing[id] then return info, "missing" end
+    local exists = gameFn("C_Item", "DoesItemExistByID")
+    if exists then
+        local ok, r = pcall(exists, id)
+        if ok and not isSecret(r) and r == false then
+            IT.missing[id] = true
+            if IT.pending[id] or IT.waiters[id] then settle(id) end
+            return info, "missing"
+        end
+    end
+    Items.Request(id)
+    return info, "loading"
+end
+
+function Items.Request(itemID_)
+    local id = itemID(itemID_)
+    if id and not IT.full[id] and not IT.pending[id] and not IT.missing[id] then
+        IT.pending[id] = now()
+        listen()
+    end
+    return false
+end
+
+function Items.OnReady(itemID_, owner, fn)
+    local id = itemID(itemID_)
+    if not id or not validKey(owner) or type(fn) ~= "function" then return nil end
+    local _, state = Items.Get(id)
+    local w = IT.waiters[id]
+    if not w then
+        w = setmetatable({}, WEAK_KEYS)
+        IT.waiters[id] = w
+    end
+    w[owner] = fn
+    if state ~= "loading" then
+        IT.ready[id] = true
+        lib.Defer(FLUSH_KEY, flushReady)
+    end
+    return state
+end
+
+function Items.Forget(itemID_)
+    local id = itemID(itemID_)
+    if not id then return false end
+    IT.seen[id], IT.full[id], IT.inst[id], IT.missing[id], IT.asked[id] = nil, nil, nil, nil, nil
+    if IT.pending[id] then
+        IT.pending[id] = nil
+        listen()
+    end
+    return true
+end
+
+function Items.PendingCount()
+    local n = 0
+    for _ in pairs(IT.pending) do n = n + 1 end
+    return n
+end
+
+lib._ItemEvent = function(_, rawID, success)
+    local id = num(rawID)
+    if not id or not (IT.pending[id] or IT.waiters[id]) then return end
+    if not isSecret(success) and success == false then
+        local info = IT.seen[id]
+        if not (info and info.name) then IT.missing[id] = true end
+        settle(id)
+        return
+    end
+    local info = readItem(id)
+    if info.name then
+        IT.missing[id] = nil
+        settle(id)
+    end
+
+end
+
+lib._ItemsRetry = function()
+    local t = now()
+    for id, first in pairs(IT.pending) do
+        if t < first or t - first >= GIVE_UP then IT.pending[id] = nil end
+    end
+    listen()
+end
+
+lib._ItemsFlush = function()
+    local ready = IT.ready
+    if next(ready) == nil then return end
+    IT.ready = {}
+    for id in pairs(ready) do
+        local w = IT.waiters[id]
+        if w then
+            local info, state = Items.Get(id)
+            if state ~= "loading" then
+                IT.waiters[id] = nil
+                local calls = {}
+                for owner, fn in pairs(w) do
+                    calls[#calls + 1] = owner
+                    calls[#calls + 1] = fn
+                end
+                for i = 1, #calls, 2 do safecall(calls[i + 1], calls[i], id, info, state) end
+            end
+        end
+    end
+end
+
+local Dev = type(lib.Dev) == "table" and lib.Dev or {}
+lib.Dev = Dev
+
+local MAX_DEPTH, MAX_ITEMS = 8, 20000
+
+local function looksLikeFrame(t)
+    if type(rawget(t, 0)) == "userdata" then return true end
+    local ok, r = pcall(function() return type(t.GetObjectType) == "function" end)
+    return not ok or r
+end
+
+local function plainCopy(v, depth, seen, count)
+    if isSecret(v) then return "secret" end
+    local t = type(v)
+    if t == "string" or t == "boolean" then return v end
+    if t == "number" then
+        if v ~= v then return nil end
+        return v
+    end
+    if t ~= "table" or depth > MAX_DEPTH or looksLikeFrame(v) then return nil end
+    if seen[v] then return seen[v] end
+    local out = {}
+    seen[v] = out
+    for k, x in next, v do
+        count.n = count.n + 1
+        if count.n > MAX_ITEMS then break end
+        local kt = type(k)
+        if not isSecret(k) and (kt == "string" or kt == "boolean" or (kt == "number" and k == k)) then
+            local c = plainCopy(x, depth + 1, seen, count)
+            if c ~= nil then out[k] = c end
+        end
+    end
+    return out
+end
+
+local function plain(v)
+    local ok, c = pcall(plainCopy, v, 1, {}, { n = 0 })
+    if ok then return c end
+    return nil
+end
+Dev.Plain = plain
+
+local function devCall(f, ...)
+    local r = { n = 0 }
+    local function pack(...)
+        r.n = select("#", ...)
+        for i = 1, r.n do r[i] = (select(i, ...)) end
+    end
+    pack(safecall(f, ...))
+    if not r[1] then return nil end
+    local out = {}
+    for i = 2, r.n do out[i - 1] = plain(r[i]) end
+    return unpack(out, 1, r.n - 1)
+end
+
+local function registry()
+    local reg = _G.BayzUI_DevAPI
+    if type(reg) ~= "table" or isSecret(reg) then
+        reg = {}
+        _G.BayzUI_DevAPI = reg
+    end
+    if type(reg.addons) ~= "table" then reg.addons = {} end
+    return reg
+end
+
+function Dev.Register(addonName, provider)
+    if isSecret(addonName) or type(addonName) ~= "string" or addonName == "" then return nil end
+    if isSecret(provider) or type(provider) ~= "table" then return nil end
+    local entry = setmetatable({ api = num(readOpt(provider, "api")) or 1 }, {
+        __index = function(_, name)
+            local f = readOpt(provider, name)
+            if type(f) ~= "function" then return nil end
+            return function(...) return devCall(f, ...) end
+        end,
+    })
+    local ok = pcall(function() registry().addons[addonName] = entry end)
+    if not ok then return nil end
+    return entry
+end
+
+function Dev.Note(addonName, kind, key, msg, extra)
+    local reg = _G.BayzUI_DevAPI
+    if type(reg) ~= "table" or isSecret(reg) then return false end
+    local f = readOpt(reg, "Note")
+    if type(f) ~= "function" then return false end
+    local x = plain(extra)
+    return safecall(f, str(addonName), plain(kind), plain(key), plain(msg),
+        type(x) == "table" and x or nil) and true or false
+end
+
+local CVar = type(lib.CVar) == "table" and lib.CVar or {}
+lib.CVar = CVar
+weakField(S, "cvarKeys")
+
+local function validName(name)
+    return not isSecret(name) and type(name) == "string" and name ~= ""
+end
+
+local function cvarGet(name)
+    local f = gameFn("C_CVar", "GetCVar", "GetCVar")
+    if not f then return nil end
+    local ok, v = pcall(f, name)
+    if not ok then return nil end
+    return str(v)
+end
+
+local function cvarSet(name, value)
+    local f = gameFn("C_CVar", "SetCVar", "SetCVar")
+    if not f then return false end
+    local ok, r = pcall(f, name, value)
+    if not ok or r == false then return false end
+    return true
+end
+
+local function cvarKey(store, name)
+    local per = S.cvarKeys[store]
+    if not per then
+        per = {}
+        S.cvarKeys[store] = per
+    end
+    local k = per[name]
+    if not k then
+        k = {}
+        per[name] = k
+    end
+    return k
+end
+
+local function validStore(store)
+    return not isSecret(store) and type(store) == "table"
+end
+
+function CVar.Get(name)
+    if not validName(name) then return nil end
+    return cvarGet(name)
+end
+
+function CVar.Set(store, name, value)
+    if not validStore(store) then return false, "store" end
+    if not validName(name) then return false, "name" end
+    local want = str(value)
+    if type(value) == "boolean" then want = value and "1" or "0" end
+    if not want then return false, "value" end
+    if lib.InCombat() then
+        lib.AfterCombat(cvarKey(store, name), function() CVar.Set(store, name, value) end)
+        return false, "combat"
+    end
+    local cur = cvarGet(name)
+    if cur == nil then return false, "unknown" end
+    local old = readOpt(store, name)
+    local orig = type(old) == "table" and str(readOpt(old, "orig")) or nil
+    local ours = type(old) == "table" and str(readOpt(old, "ours")) or nil
+
+    if ours == nil or ours ~= cur or orig == nil then orig = cur end
+    if cur ~= want and not cvarSet(name, want) then return false, "failed" end
+
+    writeOpt(store, name, { orig = orig, ours = cvarGet(name) or want })
+    return true
+end
+
+function CVar.Restore(store, name)
+    if not validStore(store) then return false, "store" end
+    if not validName(name) then return false, "name" end
+    local rec = readOpt(store, name)
+    if type(rec) ~= "table" then return false, "none" end
+    if lib.InCombat() then
+        lib.AfterCombat(cvarKey(store, name), function() CVar.Restore(store, name) end)
+        return false, "combat"
+    end
+    local cur = cvarGet(name)
+    local orig, ours = str(readOpt(rec, "orig")), str(readOpt(rec, "ours"))
+    if cur == nil then
+        writeOpt(store, name, nil)
+        return false, "unknown"
+    end
+    if ours == nil or cur ~= ours then
+        writeOpt(store, name, nil)
+        return false, "changed"
+    end
+    if orig ~= nil and orig ~= cur and not cvarSet(name, orig) then return false, "failed" end
+    writeOpt(store, name, nil)
+    return true
+end
+
+function CVar.RestoreAll(store)
+    if not validStore(store) then return 0 end
+    local names = {}
+    for name, rec in next, store do
+        if validName(name) and type(rec) == "table" and type(readOpt(rec, "ours")) == "string" then
+            names[#names + 1] = name
+        end
+    end
+    local n = 0
+    for _, name in ipairs(names) do
+        if CVar.Restore(store, name) then n = n + 1 end
+    end
+    return n
+end
+
+function lib.Migrate(db, steps, markKey)
+    if not validStore(db) or not validStore(steps) then return false, nil end
+    if not validName(markKey) then markKey = "kitSteps" end
+    local done = readOpt(db, markKey)
+    if isSecret(done) or type(done) ~= "table" then
+        done = {}
+        if not writeOpt(db, markKey, done) then return false, nil end
+    end
+    local order = {}
+    for n, fn in next, steps do
+        if type(n) == "number" and n == n and type(fn) == "function" then order[#order + 1] = { n, fn } end
+    end
+    sort(order, function(a, b) return a[1] < b[1] end)
+    for _, step in ipairs(order) do
+        local n = step[1]
+        if not readOpt(done, n) then
+            local ok, r = safecall(step[2], db)
+            if not ok or r == false then return false, n end
+            writeOpt(done, n, true)
+        end
+    end
+    return true, nil
+end
+
+function lib.Cut(text, maxBytes, suffix)
+    if isSecret(text) or type(text) ~= "string" then return nil end
+    local limit = num(maxBytes)
+    if not limit then return text end
+    limit = floor(limit)
+    if limit < 0 then limit = 0 end
+    if #text <= limit then return text end
+    local tail = ""
+    if not isSecret(suffix) and type(suffix) == "string" and #suffix <= limit then
+        tail = suffix
+        limit = limit - #suffix
+    end
+    local cut, back = limit, 0
+    while cut > 0 and back < 4 do
+        local b = text:byte(cut + 1)
+        if not b or b < 0x80 or b >= 0xC0 then break end
+        cut, back = cut - 1, back + 1
+    end
+    if back >= 4 then cut = limit end
+    return text:sub(1, cut) .. tail
+end
+
+function lib.Stats()
+    local function count(t)
+        local n = 0
+        for _ in pairs(t) do n = n + 1 end
+        return n
+    end
+    local f = SC.driver
+    local okShown, shown = false, nil
+    if f and type(f.IsShown) == "function" then okShown, shown = pcall(f.IsShown, f) end
+    return {
+        version = lib.version, owner = lib.owner,
+        afterCombat = #CQ.list, deferred = #SC.dlist, jobs = #SC.jobs,
+        itemsPending = count(IT.pending), itemsKnown = count(IT.seen), itemsListening = IT.listening == true,
+        driverShown = okShown and shown == true or false,
+    }
+end
+
+if SC.driver then pcall(SC.driver.SetScript, SC.driver, "OnUpdate", driverTick) end
+if EV.frame then pcall(EV.frame.SetScript, EV.frame, "OnEvent", sharedEvent) end
