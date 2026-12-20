@@ -40,6 +40,7 @@ Core\Locales.lua
 Core\UIKit.lua
 Data\Spells.lua
 Data\TalentBuilds.lua
+Data\TrainerCatalog.lua
 Core\Init.lua
 Modules\SpellBook.lua
 Modules\Auras.lua
@@ -50,7 +51,6 @@ Modules\SpellUprank.lua
 Modules\TrainerSpells.lua
 Modules\TalentBuilds.lua
 UI\MicroBoard.lua
-UI\LanguageDropdown.lua
 UI\SpellsByLevel.lua
 UI\OptionsWindow.lua
 Modules\Engine.lua

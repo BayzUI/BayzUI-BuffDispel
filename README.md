@@ -3,7 +3,7 @@
 ## CurseForge
 
 - **Project ID / 프로젝트 ID:** `1755568`
-- **Project page / 프로젝트 페이지:** [BayzUI-BuffDispel](https://www.curseforge.com/wow/addons/bayzui-spell-control)
+- **Project page / 프로젝트 페이지:** [BayzUI-BuffDispel](https://www.curseforge.com/wow/addons/bayzui-buff-dispel)
 
 **[한국어](#한국어) · [English](#english)**
 

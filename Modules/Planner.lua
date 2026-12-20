@@ -456,6 +456,7 @@ function Planner.GroupCheckSummary()
     local gaps = {}
     local gapOrder = {}
     local foodMissing = {}
+    local flaskMissing = {}
     local unchecked = 0
     local checked = 0
     local function addGap(label, who)
@@ -489,6 +490,9 @@ function Planner.GroupCheckSummary()
                     if st.wellFed == false then
                         foodMissing[#foodMissing + 1] = short
                     end
+                    if st.hasFlask == false then
+                        flaskMissing[#flaskMissing + 1] = short
+                    end
                 end
             end
         end
@@ -501,6 +505,9 @@ function Planner.GroupCheckSummary()
     if #foodMissing > 0 then
         parts[#parts + 1] = string.format("%s %d", ns:L("CHECK_FOOD_LABEL"), #foodMissing)
     end
+    if #flaskMissing > 0 then
+        parts[#parts + 1] = string.format("%s %d", ns:L("CHECK_FLASK_LABEL"), #flaskMissing)
+    end
     local summary
     if #parts == 0 then
         summary = ns:L("CHECK_ALL_OK")
@@ -512,7 +519,7 @@ function Planner.GroupCheckSummary()
     end
     return {
         inGroup = true, inRaid = inRaid, checked = checked, unchecked = unchecked,
-        hasGaps = #parts > 0, text = summary,
+        hasGaps = #parts > 0, foodMissing = foodMissing, flaskMissing = flaskMissing, text = summary,
     }
 end
 

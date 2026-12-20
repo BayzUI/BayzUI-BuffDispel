@@ -11,14 +11,10 @@ local DONATE_URL = ns.DONATE_URL
 local ICON_PATH = ns.ICON_PATH
 local Kit = ns.Kit
 
-local settingsWin, canvasHandle
+local settingsWin, canvasHandle, neverCleanseWin
 
 local function tr(ko, en)
-    local lang = BayzUI_BuffDispelDB and BayzUI_BuffDispelDB.lang or "Auto"
-    if lang == "Auto" then
-        return (GetLocale and GetLocale() == "koKR") and ko or en
-    end
-    return (lang == "koKR" or lang == "ko") and ko or en
+    return (ns.GetActiveLocaleCode and ns:GetActiveLocaleCode() == "koKR") and ko or en
 end
 
 function ns.OnSettingChanged()
@@ -101,6 +97,315 @@ local function learnedSummary()
         .. "|cff5CE0B8" .. ns:L("OPT_LEARNED_DISPELS") .. "|r " .. dispelStr
 end
 
+local function lookupSpellPreview(id)
+    local name, icon
+    if ns.Book and ns.Book.Info then
+        local n, _, ic = ns.Book.Info(id)
+        name, icon = n, ic
+    end
+    if not name then
+        name = ns.Ask(ns.Api("C_Spell", "GetSpellName", "GetSpellInfo"), id)
+    end
+    if not icon then
+        icon = ns.Ask(ns.Api("C_Spell", "GetSpellTexture", "GetSpellTexture"), id)
+    end
+    return name, icon or 134400
+end
+
+local function skinScrollBar(scroll)
+    if not (scroll and ns.Skin and type(ns.Skin.Scroll) == "function") then return end
+    local sb = scroll.ScrollBar
+    if not sb then return end
+    for _, key in ipairs({ "ScrollUpButton", "ScrollDownButton", "Top", "Bottom", "Middle", "trackBG", "Background" }) do
+        local region = sb[key]
+        if region and region.Hide then region:Hide() end
+    end
+    if sb.SetWidth then sb:SetWidth(8) end
+    local trackTex = sb.__bzTrackTex
+    if not trackTex and sb.CreateTexture then
+        trackTex = sb:CreateTexture(nil, "BACKGROUND")
+        trackTex:SetPoint("TOP", sb, "TOP", 0, 0)
+        trackTex:SetPoint("BOTTOM", sb, "BOTTOM", 0, 0)
+        trackTex:SetWidth(8)
+        sb.__bzTrackTex = trackTex
+    end
+    local thumbTex = sb.__bzThumbTex
+    if not thumbTex and sb.CreateTexture then
+        local oldThumb = sb.ThumbTexture or (sb.GetThumbTexture and sb:GetThumbTexture())
+        if oldThumb and oldThumb.SetAlpha then oldThumb:SetAlpha(0) end
+        thumbTex = sb:CreateTexture(nil, "OVERLAY")
+        thumbTex:SetSize(6, 32)
+        if sb.SetThumbTexture then pcall(sb.SetThumbTexture, sb, thumbTex) end
+        sb.__bzThumbTex = thumbTex
+    end
+    if trackTex and thumbTex then
+        pcall(ns.Skin.Scroll, trackTex, thumbTex)
+    end
+end
+
+local function buildNeverCleanseEditor()
+    if neverCleanseWin then return neverCleanseWin end
+    local f = CreateFrame("Frame", "BayzUIBuffDispelNeverCleanse", UIParent, "BackdropTemplate")
+    f:SetSize(400, 430)
+    f:SetPoint("CENTER", UIParent, "CENTER", 40, 20)
+    f:SetFrameStrata("DIALOG")
+    f:SetToplevel(true)
+    f:SetClampedToScreen(true)
+    f:SetMovable(true)
+    f:EnableMouse(true)
+    ns.UIKit:ApplyBackdrop(f, 1, 1)
+    f:SetBackdropColor(0.071, 0.094, 0.122, 0.97)
+    f:SetBackdropBorderColor(0.204, 0.298, 0.357, 1)
+    local lookWin = rawget(_G, "BayzUILook")
+    if type(lookWin) == "table" and type(lookWin.Panel) == "function" then
+        pcall(lookWin.Panel, f, "window")
+    elseif ns.Skin then
+        ns.Skin.Window(f)
+    end
+    if type(lookWin) == "table" and type(lookWin.WindowRim) == "function" then
+        pcall(lookWin.WindowRim, f, ACCENT)
+    end
+    f:Hide()
+    if UISpecialFrames then table.insert(UISpecialFrames, "BayzUIBuffDispelNeverCleanse") end
+    local pad = ns.GamePad or rawget(_G, "BayzUI_GamePad")
+    if type(pad) == "table" then
+        if type(pad.KeepOnScreen) == "function" then pcall(pad.KeepOnScreen, f) end
+        if type(pad.RegisterWindow) == "function" then pcall(pad.RegisterWindow, f, { close = function() f:Hide() end }) end
+    end
+
+    local top = CreateFrame("Frame", nil, f, "BackdropTemplate")
+    top:SetPoint("TOPLEFT", f, "TOPLEFT", 1, -1)
+    top:SetPoint("TOPRIGHT", f, "TOPRIGHT", -1, -1)
+    top:SetHeight(42)
+    top:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8" })
+    top:SetBackdropColor(0.114, 0.157, 0.192, 0.98)
+    top:EnableMouse(true)
+    top:RegisterForDrag("LeftButton")
+    top:SetScript("OnDragStart", function() f:StartMoving() end)
+    top:SetScript("OnDragStop", function() f:StopMovingOrSizing() end)
+    local accent = top:CreateTexture(nil, "ARTWORK")
+    accent:SetColorTexture(ACCENT_R, ACCENT_G, ACCENT_B, 1)
+    accent:SetPoint("BOTTOMLEFT", top, "BOTTOMLEFT", 0, 0)
+    accent:SetPoint("BOTTOMRIGHT", top, "BOTTOMRIGHT", 0, 0)
+    accent:SetHeight(2)
+    if ns.Skin then ns.Skin.Header(top, accent) end
+
+    local icon = top:CreateTexture(nil, "ARTWORK")
+    icon:SetSize(22, 22)
+    icon:SetPoint("LEFT", 12, 0)
+    icon:SetTexture(ICON_PATH)
+
+    local title = top:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    title:SetPoint("LEFT", icon, "RIGHT", 8, 0)
+    title:SetTextColor(ACCENT_R, ACCENT_G, ACCENT_B)
+    f.title = title
+
+    local close = CreateFrame("Button", nil, top, "BackdropTemplate")
+    close:SetSize(22, 22)
+    close:SetPoint("RIGHT", top, "RIGHT", -10, 0)
+    ns.UIKit:ApplyBackdrop(close)
+    close.label = close:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    close.label:SetPoint("CENTER")
+    close.label:SetText("X")
+    if ns.Skin then ns.Skin.Button(close, "red") end
+    local look = rawget(_G, "BayzUILook")
+    if type(look) == "table" and type(look.ControlIcon) == "function" then
+        pcall(look.ControlIcon, close, "close", 14, close.label, true)
+    end
+    close:SetScript("OnClick", function() f:Hide() end)
+
+    local addBtn = CreateFrame("Button", nil, f, "BackdropTemplate")
+    addBtn:SetSize(74, 26)
+    addBtn:SetPoint("TOPRIGHT", f, "TOPRIGHT", -12, -52)
+    ns.UIKit:ApplyBackdrop(addBtn)
+    addBtn.label = addBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    addBtn.label:SetPoint("CENTER")
+    if ns.Skin then ns.Skin.Button(addBtn, "green") end
+    f.addBtn = addBtn
+
+    local inputWrap = CreateFrame("Frame", nil, f, "BackdropTemplate")
+    inputWrap:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -52)
+    inputWrap:SetPoint("RIGHT", addBtn, "LEFT", -8, 0)
+    inputWrap:SetHeight(26)
+    ns.UIKit:ApplyBackdrop(inputWrap)
+    if ns.Skin then ns.Skin.Input(inputWrap) end
+    local input = CreateFrame("EditBox", nil, inputWrap)
+    input:SetAutoFocus(false)
+    input:SetNumeric(true)
+    input:SetFontObject(GameFontHighlightSmall)
+    input:SetTextColor(0.929, 0.957, 0.969)
+    input:SetPoint("TOPLEFT", 8, -2)
+    input:SetPoint("BOTTOMRIGHT", -8, 2)
+    local ph = input:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    ph:SetPoint("LEFT", 2, 0)
+    f.input, f.ph = input, ph
+
+    local previewIcon = f:CreateTexture(nil, "ARTWORK")
+    previewIcon:SetSize(16, 16)
+    previewIcon:SetPoint("TOPLEFT", inputWrap, "BOTTOMLEFT", 2, -6)
+    previewIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    previewIcon:Hide()
+    local previewText = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    previewText:SetPoint("LEFT", previewIcon, "RIGHT", 6, 0)
+    previewText:SetPoint("RIGHT", f, "RIGHT", -14, 0)
+    previewText:SetJustifyH("LEFT")
+    previewText:SetWordWrap(false)
+    f.previewIcon, f.previewText = previewIcon, previewText
+
+    local listBox = CreateFrame("Frame", nil, f, "BackdropTemplate")
+    listBox:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -104)
+    listBox:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, 48)
+    ns.UIKit:ApplyBackdrop(listBox)
+    if ns.Skin then ns.Skin.Input(listBox) end
+    local scroll = CreateFrame("ScrollFrame", nil, listBox, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", 6, -6)
+    scroll:SetPoint("BOTTOMRIGHT", -28, 6)
+    skinScrollBar(scroll)
+    local content = CreateFrame("Frame", nil, scroll)
+    content:SetSize(330, 10)
+    scroll:SetScrollChild(content)
+    local empty = listBox:CreateFontString(nil, "OVERLAY", "GameFontDisable")
+    empty:SetPoint("CENTER")
+    f.scroll, f.content, f.empty, f.rows = scroll, content, empty, {}
+
+    local done = CreateFrame("Button", nil, f, "BackdropTemplate")
+    done:SetSize(96, 26)
+    done:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, 12)
+    ns.UIKit:ApplyBackdrop(done)
+    done.label = done:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    done.label:SetPoint("CENTER")
+    if ns.Skin then ns.Skin.Button(done, "steel") end
+    done:SetScript("OnClick", function() f:Hide() end)
+    f.done = done
+
+    local function updatePreview()
+        local raw = (input:GetText() or ""):match("^%s*(.-)%s*$") or ""
+        ph:SetShown(raw == "" and not input:HasFocus())
+        local id = tonumber(raw)
+        if not id or id <= 0 then
+            previewIcon:Hide()
+            previewText:SetText("")
+            return
+        end
+        local name, ic = lookupSpellPreview(id)
+        previewIcon:SetTexture(ic)
+        previewIcon:Show()
+        if name then
+            previewText:SetTextColor(ACCENT_R, ACCENT_G, ACCENT_B)
+            previewText:SetText(name .. "  |cff8A9BA8(#" .. tostring(id) .. ")|r")
+        else
+            previewText:SetTextColor(0.906, 0.486, 0.439)
+            previewText:SetText(ns:L("NC_UNKNOWN_SPELL") .. " (#" .. tostring(id) .. ")")
+        end
+    end
+
+    local function doAdd()
+        local id = tonumber((input:GetText() or ""):match("^%s*(%d+)%s*$") or "")
+        if not id or id <= 0 then
+            previewIcon:Hide()
+            previewText:SetTextColor(0.906, 0.486, 0.439)
+            previewText:SetText(ns:L("NC_INVALID_ID"))
+            return
+        end
+        if ns.Auras and ns.Auras.AddNeverCleanse then
+            ns.Auras.AddNeverCleanse(id)
+        end
+        input:SetText("")
+        updatePreview()
+        f.Refresh()
+        ns:RefreshSettingsTexts()
+    end
+
+    addBtn:SetScript("OnClick", doAdd)
+    input:SetScript("OnEnterPressed", doAdd)
+    input:SetScript("OnEscapePressed", function(s) s:ClearFocus() end)
+    input:SetScript("OnTextChanged", updatePreview)
+    input:SetScript("OnEditFocusGained", function() ph:Hide() end)
+    input:SetScript("OnEditFocusLost", updatePreview)
+
+    function f.Refresh()
+        f.title:SetText(ns:L("NC_TITLE"))
+        f.ph:SetText(ns:L("NC_PLACEHOLDER"))
+        f.addBtn.label:SetText(ns:L("NC_ADD"))
+        f.done.label:SetText(ns:L("NC_CLOSE"))
+        updatePreview()
+
+        local items = (ns.Auras and ns.Auras.ListNeverCleanse) and ns.Auras.ListNeverCleanse() or {}
+        local rowH = 30
+        local width = math.max(260, f.scroll:GetWidth() or 330)
+        f.content:SetWidth(width)
+        local used = 0
+        for i, item in ipairs(items) do
+            used = i
+            local row = f.rows[i]
+            if not row then
+                row = CreateFrame("Frame", nil, f.content)
+                row:SetHeight(rowH - 2)
+                row.icon = row:CreateTexture(nil, "ARTWORK")
+                row.icon:SetSize(20, 20)
+                row.icon:SetPoint("LEFT", 4, 0)
+                row.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+                row.del = CreateFrame("Button", nil, row, "BackdropTemplate")
+                row.del:SetSize(64, 22)
+                row.del:SetPoint("RIGHT", -2, 0)
+                ns.UIKit:ApplyBackdrop(row.del)
+                row.del.label = row.del:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                row.del.label:SetPoint("CENTER")
+                if ns.Skin then ns.Skin.Button(row.del, "red") end
+                row.del:SetScript("OnClick", function(s)
+                    if s.spellID and ns.Auras and ns.Auras.RemoveNeverCleanse then
+                        ns.Auras.RemoveNeverCleanse(s.spellID)
+                        f.Refresh()
+                        ns:RefreshSettingsTexts()
+                    end
+                end)
+                row.tag = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+                row.tag:SetPoint("RIGHT", -6, 0)
+                row.name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                row.name:SetPoint("LEFT", row.icon, "RIGHT", 6, 0)
+                row.name:SetPoint("RIGHT", row.del, "LEFT", -6, 0)
+                row.name:SetJustifyH("LEFT")
+                row.name:SetWordWrap(false)
+                if ns.Skin then ns.Skin.Row(row, false) end
+                f.rows[i] = row
+            end
+            row:ClearAllPoints()
+            row:SetPoint("TOPLEFT", f.content, "TOPLEFT", 0, -(i - 1) * rowH)
+            row:SetPoint("TOPRIGHT", f.content, "TOPRIGHT", 0, -(i - 1) * rowH)
+            row.icon:SetTexture(item.icon or 134400)
+            local label = (item.name or ns:L("NC_UNKNOWN_SPELL")) .. " |cff8A9BA8(#" .. tostring(item.id) .. ")|r"
+            row.name:SetText(label)
+            if item.builtin then
+                row.del:Hide()
+                row.tag:SetText("[" .. ns:L("NC_BUILTIN") .. "]")
+                row.tag:Show()
+            else
+                row.tag:Hide()
+                row.del.spellID = item.id
+                row.del.label:SetText(ns:L("NC_DELETE"))
+                row.del:Show()
+            end
+            row:Show()
+        end
+        for i = used + 1, #f.rows do f.rows[i]:Hide() end
+        f.content:SetHeight(math.max(used * rowH, 1))
+        f.empty:SetText(ns:L("NC_EMPTY"))
+        f.empty:SetShown(used == 0)
+    end
+
+    f:SetScript("OnShow", function() f.Refresh() end)
+    neverCleanseWin = f
+    return f
+end
+
+function SettingsDialog.OpenNeverCleanseEditor()
+    local f = buildNeverCleanseEditor()
+    f:Show()
+    f:Raise()
+    f.Refresh()
+    return f
+end
+
 local function ensureWindow()
     if settingsWin then return settingsWin end
     local lib = rawget(_G, "BayzUISettings")
@@ -114,10 +419,18 @@ local function ensureWindow()
         return out
     end
 
+    local soundOptions = function()
+        local out = {}
+        for i, item in ipairs(ns.ALERT_SOUNDS or {}) do
+            out[i] = { value = item.key, text = ns:L(item.labelKey) }
+        end
+        return out
+    end
+
     local raidGroupOptions = function()
         local out = {}
         for g = 1, 8 do
-            out[g] = { value = g, text = tr(g .. "파티", "G" .. g) }
+            out[g] = { value = g, text = format(ns:L("RAID_GROUP_FMT"), g) }
         end
         return out
     end
@@ -142,6 +455,121 @@ local function ensureWindow()
         }
     end
 
+    local function learnableCount()
+        if not (ns.TrainerSpells and type(ns.TrainerSpells.BuildView) == "function") then return 0 end
+        local ok, view = pcall(ns.TrainerSpells.BuildView)
+        return (ok and type(view) == "table" and tonumber(view.availableCount)) or 0
+    end
+
+    local function liveStatusText()
+        local missingBuffs, dispDebuffs = 0, 0
+        if ns.Planner and type(ns.Planner.states) == "table" then
+            for _, st in pairs(ns.Planner.states) do
+                if type(st) == "table" and st.exists and not st.dead then
+                    if st.plan and type(st.plan.missing) == "table" then
+                        missingBuffs = missingBuffs + #st.plan.missing
+                    end
+                    if st.topDebuff ~= nil then
+                        dispDebuffs = dispDebuffs + 1
+                    end
+                end
+            end
+        end
+        local minReagent = nil
+        if ns.Book and type(ns.Book.LearnedBuffs) == "function" and type(ns.Book.GroupReagent) == "function" and type(ns.Book.ReagentInfo) == "function" then
+            local seen = {}
+            for _, def in ipairs(ns.Book.LearnedBuffs()) do
+                local grp = def and def.highestGroup
+                local rID = grp and ns.Book.GroupReagent(grp.id)
+                if rID and not seen[rID] and not (ns.Book.ReagentWaived and ns.Book.ReagentWaived(rID)) then
+                    seen[rID] = true
+                    local _, cnt = ns.Book.ReagentInfo(rID)
+                    cnt = tonumber(cnt) or 0
+                    if minReagent == nil or cnt < minReagent then minReagent = cnt end
+                end
+            end
+        end
+        local reagentBadge
+        if minReagent ~= nil and minReagent < 10 then
+            reagentBadge = "|cffE0635C" .. format(ns:L("KPI_REAGENT_LOW"), minReagent) .. "|r"
+        else
+            reagentBadge = "|cff56C896" .. ns:L("KPI_REAGENT_OK") .. "|r"
+        end
+        local learnN = learnableCount()
+        local learnBadge = learnN > 0
+            and ("|cffFFD83A" .. format(ns:L("KPI_TRAINER"), learnN) .. "|r")
+            or ("|cff8A9BA8" .. ns:L("KPI_TRAINER_ZERO") .. "|r")
+        local db = BayzUI_BuffDispelDB
+        local shownBadge = (not db or db.showBoard ~= false)
+            and ("|cff56C896" .. ns:L("KPI_SHOWN") .. "|r")
+            or ("|cff8A9BA8" .. ns:L("KPI_HIDDEN") .. "|r")
+        local lockBadge = (db and db.lockBoard)
+            and ("|cff56C896" .. ns:L("KPI_LOCKED") .. "|r")
+            or ("|cffF8A51C" .. ns:L("KPI_UNLOCKED") .. "|r")
+        local combatBadge = Kit.InCombat()
+            and ("|cffE0635C" .. ns:L("KPI_COMBAT") .. "|r")
+            or ("|cff56C896" .. ns:L("KPI_SAFE") .. "|r")
+        local missColor = missingBuffs > 0 and "|cffF8A51C" or "|cff56C896"
+        local debColor = dispDebuffs > 0 and "|cffE0635C" or "|cff56C896"
+        return missColor .. format(ns:L("KPI_MISSING"), missingBuffs) .. "|r  ·  "
+            .. debColor .. format(ns:L("KPI_DEB"), dispDebuffs) .. "|r  ·  "
+            .. reagentBadge .. "  ·  " .. learnBadge .. "\n"
+            .. shownBadge .. "  ·  " .. lockBadge .. "  ·  " .. combatBadge
+    end
+
+    local function playTestAlert(w)
+        local key = ns.Setting("alertSound") or "RAID_WARNING"
+        local kit = ns.Engine and ns.Engine.ResolveSoundKitID and ns.Engine.ResolveSoundKitID(key) or 8959
+        if type(PlaySound) == "function" then pcall(PlaySound, kit, "Master") end
+        local board = ns.Board and ns.Board.frame
+        if board and board.SetAlpha and board:IsShown() then
+            local prev = board:GetAlpha() or 1
+            board:SetAlpha(0.35)
+            if C_Timer and type(C_Timer.After) == "function" then
+                C_Timer.After(0.18, function() if board.SetAlpha then board:SetAlpha(prev) end end)
+            else
+                board:SetAlpha(prev)
+            end
+        end
+        local label = key
+        for _, item in ipairs(ns.ALERT_SOUNDS or {}) do
+            if item.key == key then label = ns:L(item.labelKey) break end
+        end
+        if w and w.Notice then w:Notice(format(ns:L("MSG_ALERT_TESTED"), label)) end
+    end
+
+    local function applyPreset(kind, w)
+        if not BayzUI_BuffDispelDB then return end
+        local db = BayzUI_BuffDispelDB
+        local nameKey = "PRESET_SOLO"
+        if kind == "solo" then
+            db.showSolo, db.showTarget, db.keepTargetCell, db.showPets = true, true, false, true
+            db.groupBuffAuto = false
+            db.columns, db.cellSize = 5, 32
+        elseif kind == "dungeon" then
+            nameKey = "PRESET_DUNGEON"
+            db.showSolo, db.showTarget, db.keepTargetCell, db.showPets = true, false, false, true
+            db.groupBuffAuto, db.soundAlert, db.combatSoundAlert = true, true, true
+            db.columns, db.cellSize = 5, 30
+        elseif kind == "raid" then
+            nameKey = "PRESET_RAID"
+            db.showSolo, db.showTarget, db.keepTargetCell, db.showPets = false, false, true, false
+            db.groupBuffAuto, db.soundAlert, db.combatSoundAlert = true, true, true
+            db.columns, db.raidCellSize = 5, 24
+        end
+        db.manualWidth, db.manualHeight = nil, nil
+        if ns.Engine then
+            ns.Engine.soundsDirty = true
+            Kit.Defer("BayzUI-BuffDispel.sounds", ns.Engine.UpdateAuraSounds)
+        end
+        ns.OnSettingChanged()
+        if w and w.Notice then
+            local msg = format(ns:L("MSG_PRESET_APPLIED"), ns:L(nameKey))
+            if Kit.InCombat() then msg = msg .. " · " .. ns:L("MSG_AFTER_COMBAT") end
+            w:Notice(msg)
+        end
+    end
+
     settingsWin = lib.New({
         name = "BayzUIBuffDispelSettings",
         title = function() return ns:L("SETTINGS_TITLE") end,
@@ -163,32 +591,27 @@ local function ensureWindow()
         tabs = {
             {
                 key = "spells",
-                text = { "버프·해제", "Buffs & Dispels" },
+                text = function() return ns:L("TAB_SPELLS") end,
                 sections = {
+                    {
+                        column = 1,
+                        text = function() return ns:L("SEC_STATUS") end,
+                        rows = {
+                            { kind = "note", key = "liveStatus", lines = 2, text = liveStatusText },
+                        },
+                    },
                     {
                         column = 1,
                         text = function() return ns:L("SECTION_GENERAL") end,
                         rows = {
-                            { kind = "choice", key = "lang", list = true,
-                                text = function() return ns:L("OPT_LANGUAGE") end,
-                                options = langOptions,
-                                get = function() return (BayzUI_BuffDispelDB and BayzUI_BuffDispelDB.lang) or "Auto" end,
-                                set = function(code)
-                                    if not BayzUI_BuffDispelDB then return end
-                                    BayzUI_BuffDispelDB.lang = code
-                                    ns:RefreshAllUI()
-                                end },
                             boardCheck("smartBuff", "OPT_SMART_BUFF"),
                             boardCheck("autoDownrank", "OPT_AUTO_DOWNRANK"),
                             boardCheck("spellUprank", "OPT_SPELL_UPRANK"),
                             boardCheck("trackSecondBuff", "OPT_TRACK_SECOND_BUFF"),
                             boardCheck("groupBuffAuto", "OPT_GROUP_BUFF_AUTO"),
-                            boardCheck("stopcastDispel", "OPT_STOPCAST_DISPEL"),
-                            boardCheck("soundAlert", "OPT_SOUND_ALERT"),
-                            boardCheck("combatSoundAlert", "OPT_COMBAT_SOUND"),
                             { kind = "toggle", key = "pvpContagionGuard",
-                                text = { "PvP 전염 방지 가드", "PvP Contagion Guard" },
-                                tip = { "내가 PvP 비활성 상태일 때 PvP 활성 아군을 자동 버프 대상에서 제외합니다.", "Skip PvP-flagged allies for auto-buffing while you are unflagged." },
+                                text = function() return ns:L("OPT_PVP_GUARD") end,
+                                tip = function() return ns:L("TIP_PVP_GUARD") end,
                                 get = function() return ns.Setting("pvpContagionGuard") ~= false end,
                                 set = function(on)
                                     if not BayzUI_BuffDispelDB then return end
@@ -196,8 +619,8 @@ local function ensureWindow()
                                     ns.OnSettingChanged()
                                 end },
                             { kind = "toggle", key = "combatBuffEstimate",
-                                text = { "전투 중 내 버프 만료 예측", "Combat Self-Buff Expiry Alert" },
-                                tip = { "전투 전 스냅샷과 시전 기록으로 전투 중 내 버프 만료 10초 전 알림을 띄웁니다.", "Estimates own buff expiry in combat from pre-combat snapshot and casts (10s alert)." },
+                                text = function() return ns:L("OPT_COMBAT_BUFF_EST") end,
+                                tip = function() return ns:L("TIP_COMBAT_BUFF_EST") end,
                                 get = function() return ns.Setting("combatBuffEstimate") ~= false end,
                                 set = function(on)
                                     if not BayzUI_BuffDispelDB then return end
@@ -220,6 +643,77 @@ local function ensureWindow()
                         },
                     },
                     {
+                        column = 1,
+                        text = function() return ns:L("SEC_ALERTS") end,
+                        rows = {
+                            boardCheck("stopcastDispel", "OPT_STOPCAST_DISPEL"),
+                            boardCheck("soundAlert", "OPT_SOUND_ALERT"),
+                            boardCheck("combatSoundAlert", "OPT_COMBAT_SOUND"),
+                            { kind = "choice", key = "alertSound", list = true,
+                                text = function() return ns:L("OPT_ALERT_SOUND") end,
+                                tip = function() return ns:L("TIP_ALERT_SOUND") end,
+                                options = soundOptions,
+                                get = function() return ns.Setting("alertSound") or "RAID_WARNING" end,
+                                set = function(val)
+                                    if not BayzUI_BuffDispelDB then return end
+                                    BayzUI_BuffDispelDB.alertSound = val
+                                    if ns.Engine and ns.Engine.ResolveSoundKitID then
+                                        local kit = ns.Engine.ResolveSoundKitID(val)
+                                        if type(PlaySound) == "function" then pcall(PlaySound, kit, "Master") end
+                                        ns.Engine.soundsDirty = true
+                                        Kit.Defer("BayzUI-BuffDispel.sounds", function() ns.Engine.UpdateAuraSounds(true) end)
+                                    end
+                                end },
+                        },
+                    },
+                    {
+                        column = 2,
+                        text = function() return ns:L("SEC_QUICK") end,
+                        rows = {
+                            { kind = "action", key = "testAlert",
+                                text = function() return ns:L("BTN_TEST_ALERT") end,
+                                tip = function() return ns:L("TIP_TEST_ALERT") end,
+                                run = function(w) playTestAlert(w) end },
+                            { kind = "action", key = "quickLock", tone = "green",
+                                text = function()
+                                    return ns:L((BayzUI_BuffDispelDB and BayzUI_BuffDispelDB.lockBoard) and "BTN_UNLOCK" or "BTN_LOCK")
+                                end,
+                                run = function()
+                                    if not BayzUI_BuffDispelDB then return end
+                                    BayzUI_BuffDispelDB.lockBoard = not BayzUI_BuffDispelDB.lockBoard
+                                    ns.Board.Layout()
+                                    ns.Board.ShowHoverUI(false)
+                                end },
+                            { kind = "action", key = "quickTrainer",
+                                text = function()
+                                    local n = learnableCount()
+                                    local base = ns:L("BTN_SPELLS_BY_LEVEL")
+                                    return n > 0 and (base .. " |cffFFD83A(+" .. tostring(n) .. ")|r") or base
+                                end,
+                                run = function() if ns.ToggleSpellsByLevel then ns:ToggleSpellsByLevel() end end },
+                            { kind = "action", key = "quickGroupCheck",
+                                text = function() return ns:L("BTN_RUN_GROUP_CHECK") end,
+                                tip = function() return ns:L("CHECK_TIP") end,
+                                run = function()
+                                    if ns.Planner and ns.Planner.RunGroupCheck then
+                                        ns.Planner.RunGroupCheck(Kit.Bool(ns.Ask(IsShiftKeyDown)) == true)
+                                    end
+                                end },
+                            { kind = "action", key = "presetSolo",
+                                text = function() return ns:L("PRESET_SOLO") end,
+                                tip = function() return ns:L("TIP_PRESET_SOLO") end,
+                                run = function(w) applyPreset("solo", w) end },
+                            { kind = "action", key = "presetDungeon",
+                                text = function() return ns:L("PRESET_DUNGEON") end,
+                                tip = function() return ns:L("TIP_PRESET_DUNGEON") end,
+                                run = function(w) applyPreset("dungeon", w) end },
+                            { kind = "action", key = "presetRaid",
+                                text = function() return ns:L("PRESET_RAID") end,
+                                tip = function() return ns:L("TIP_PRESET_RAID") end,
+                                run = function(w) applyPreset("raid", w) end },
+                        },
+                    },
+                    {
                         column = 2,
                         text = function() return ns:L("SECTION_SPELLS") end,
                         rows = {
@@ -233,8 +727,9 @@ local function ensureWindow()
                                 run = function() ns:CycleSelectedBuffSlot(2) end },
                             { kind = "note", key = "learnedBox", lines = 2, text = learnedSummary },
                             { kind = "note", key = "raidGroupTitle", lines = 1,
-                                text = function() return ns:L("OPT_RAID_GROUPS") .. " · " .. ns:L("TIP_RAID_GROUPS") end },
+                                text = function() return ns:L("OPT_RAID_GROUPS") end },
                             { kind = "multi", key = "raidGroups", columns = 4,
+                                tip = function() return ns:L("TIP_RAID_GROUPS") end,
                                 options = raidGroupOptions,
                                 get = function(g)
                                     local groups = BayzUI_BuffDispelDB and BayzUI_BuffDispelDB.raidGroups
@@ -244,22 +739,42 @@ local function ensureWindow()
                                     if not BayzUI_BuffDispelDB then return end
                                     BayzUI_BuffDispelDB.raidGroups = BayzUI_BuffDispelDB.raidGroups or {}
                                     BayzUI_BuffDispelDB.raidGroups[g] = on and true or false
+                                    if ns.Engine then
+                                        ns.Engine.soundsDirty = true
+                                        Kit.Defer("BayzUI-BuffDispel.sounds", ns.Engine.UpdateAuraSounds)
+                                    end
                                     ns.OnSettingChanged()
                                 end },
+                            { kind = "action", key = "neverCleanseEditor",
+                                text = function()
+                                    local n = (ns.Auras and ns.Auras.ListNeverCleanse) and #ns.Auras.ListNeverCleanse() or 0
+                                    return format(ns:L("BTN_NEVER_CLEANSE"), n)
+                                end,
+                                tip = function() return ns:L("TIP_NEVER_CLEANSE") end,
+                                run = function() SettingsDialog.OpenNeverCleanseEditor() end },
                         },
                     },
                 },
             },
             {
                 key = "layout",
-                text = { "배치·도구·지원", "Layout, Tools & Support" },
+                text = function() return ns:L("TAB_LAYOUT") end,
                 sections = {
                     {
                         column = 1,
                         text = function() return ns:L("SECTION_CONTROLS") end,
                         rows = {
+                            { kind = "choice", key = "lang", list = true,
+                                text = function() return ns:L("OPT_LANGUAGE") end,
+                                options = langOptions,
+                                get = function() return (BayzUI_BuffDispelDB and BayzUI_BuffDispelDB.lang) or "Auto" end,
+                                set = function(code)
+                                    if not BayzUI_BuffDispelDB then return end
+                                    BayzUI_BuffDispelDB.lang = code
+                                    ns:RefreshAllUI()
+                                end },
                             { kind = "toggle", key = "showBoard",
-                                text = { "보드 표시", "Show Board" },
+                                text = function() return ns:L("OPT_SHOW_BOARD") end,
                                 get = function() return BayzUI_BuffDispelDB and BayzUI_BuffDispelDB.showBoard ~= false end,
                                 set = function(on)
                                     if not BayzUI_BuffDispelDB then return end
@@ -268,7 +783,7 @@ local function ensureWindow()
                                     ns.Board.Layout()
                                 end },
                             { kind = "toggle", key = "lockBoard",
-                                text = { "보드 위치 잠금", "Lock Board Position" },
+                                text = function() return ns:L("OPT_LOCK_BOARD") end,
                                 get = function() return BayzUI_BuffDispelDB and BayzUI_BuffDispelDB.lockBoard and true or false end,
                                 set = function(on)
                                     if not BayzUI_BuffDispelDB then return end
@@ -334,7 +849,7 @@ local function ensureWindow()
                     },
                     {
                         column = 2,
-                        text = { "도구·초기화·후원", "Tools, Reset & Support" },
+                        text = function() return ns:L("SECTION_TOOLS") end,
                         rows = {
                             { kind = "toggle", key = "levelUpSpellNotice",
                                 text = function() return ns:L("OPT_LEVELUP_NOTICE") end,
@@ -353,7 +868,7 @@ local function ensureWindow()
                                 text = function() return ns:L("BTN_SPELLS_BY_LEVEL") end,
                                 run = function() if ns.ToggleSpellsByLevel then ns:ToggleSpellsByLevel() end end },
                             { kind = "action", key = "groupCheck",
-                                text = { "파티·공격대 버프 점검 (/bzbd 점검)", "Run Group Buff Check (/bzbd check)" },
+                                text = function() return ns:L("BTN_RUN_GROUP_CHECK") end,
                                 run = function()
                                     if ns.Planner and ns.Planner.RunGroupCheck then ns.Planner.RunGroupCheck(false) end
                                 end },
@@ -361,6 +876,7 @@ local function ensureWindow()
                                 text = function() return ns:L("BTN_EXPAND") end,
                                 run = function()
                                     if not BayzUI_BuffDispelDB then return end
+                                    BayzUI_BuffDispelDB.barCollapsed = false
                                     BayzUI_BuffDispelDB.collapsedGroups = { buff = false, cleanse = false }
                                     if Kit.InCombat() then ns.Print(ns:L("MSG_AFTER_COMBAT")) end
                                     ns.Board.Layout()
@@ -383,6 +899,7 @@ local function ensureWindow()
                                 text = function() return ns:L("BTN_RESET_POS") end,
                                 run = function(w)
                                     if Kit.InCombat() then
+                                        if w and w.Notice then w:Notice(ns:L("MSG_COMBAT_BLOCKED")) end
                                         ns.Print(ns:L("MSG_COMBAT_BLOCKED"))
                                         return
                                     end
@@ -409,6 +926,7 @@ end
 
 function ns:RefreshSettingsTexts()
     if settingsWin then settingsWin:Refresh() end
+    if neverCleanseWin and neverCleanseWin:IsShown() and neverCleanseWin.Refresh then neverCleanseWin.Refresh() end
 end
 
 function ns:ToggleSettingsWindow()
@@ -429,7 +947,7 @@ function ns:RegisterBlizzardCanvasLauncher()
             text = tr,
             desc = function() return ns:L("CANVAS_DESC") end,
             openText = function() return ns:L("CANVAS_OPEN_BTN") end,
-            mainText = function() return ns:L("BTN_SPELLS_BY_LEVEL") .. " (/bzbd 주문)" end,
+            mainText = function() return ns:L("CANVAS_SPELLS_BTN") end,
             onOpen = function() ns:ToggleSettingsWindow() end,
             onMain = function() if ns.ToggleSpellsByLevel then ns:ToggleSpellsByLevel() end end,
             hint = function() return ns:L("CANVAS_SLASH_INFO") end,

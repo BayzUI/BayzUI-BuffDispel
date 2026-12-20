@@ -69,17 +69,52 @@ function Uprank.canEditBars()
     return not (ok and kind)
 end
 
-function Uprank.applySpell(newID)
-    if not Uprank.isKnown(newID) then return end
-    local found, name, newRank = Uprank.findLowerRankSlots(newID)
-    if #found == 0 then return end
-    local pickup = ns.Api("C_Spell", "PickupSpell", "PickupSpell")
-    for _, slot in ipairs(found) do
-        pcall(pickup, newID)
-        pcall(PlaceAction, slot)
-        pcall(ClearCursor)
+local function cursorMatchesSpell(newID)
+    if type(_G.GetCursorInfo) ~= "function" then return false, nil end
+    local okCur, curKind, curA, curB, curD = pcall(_G.GetCursorInfo)
+    if not okCur then return false, nil end
+    curKind = Kit.Str(curKind)
+    if curKind ~= "spell" then return false, curKind end
+    local curSpellID = Kit.Num(curD)
+    if curSpellID ~= nil then
+        return curSpellID == newID, curKind
     end
-    ns.Print(string.format(ns:L("MSG_UPRANK"), name, #found, newRank))
+    local curSlot = Kit.Num(curA)
+    if curSlot == newID then return true, curKind end
+    if curSlot and type(curB) == "string" then
+        local bank = (Enum and Enum.SpellBookSpellBank and Enum.SpellBookSpellBank.Player) or 0
+        local si = ns.Ask(ns.Api("C_SpellBook", "GetSpellBookItemInfo"), curSlot, bank)
+        if type(si) == "table" and Kit.Num(si.spellID) == newID then
+            return true, curKind
+        end
+    end
+    return false, curKind
+end
+
+function Uprank.applySpell(newID)
+    if not Uprank.isKnown(newID) or not Uprank.canEditBars() then return 0 end
+    local found, name, newRank = Uprank.findLowerRankSlots(newID)
+    if #found == 0 then return 0 end
+    local pickup = ns.Api("C_Spell", "PickupSpell", "PickupSpell")
+    if type(pickup) ~= "function" then return 0 end
+    local replaced = 0
+    for _, slot in ipairs(found) do
+        if Kit.InCombat() then break end
+        pcall(ClearCursor)
+        local okPick = pcall(pickup, newID)
+        local matched, curKind = cursorMatchesSpell(newID)
+        if okPick and matched then
+            pcall(PlaceAction, slot)
+            replaced = replaced + 1
+            pcall(ClearCursor)
+        elseif curKind ~= nil then
+            pcall(ClearCursor)
+        end
+    end
+    if replaced > 0 then
+        ns.Print(string.format(ns:L("MSG_UPRANK"), name, replaced, newRank))
+    end
+    return replaced
 end
 
 function Uprank.flushQueue()

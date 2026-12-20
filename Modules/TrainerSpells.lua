@@ -139,14 +139,144 @@ end
 
 local function spellNameByID(spellID)
     local name = ns.Ask(ns.Api("C_Spell", "GetSpellName"), spellID)
-    if type(name) == "string" then return name end
-    return ns.Ask(_G.GetSpellInfo, spellID)
+    if type(name) == "string" and name ~= "" then return name end
+    local fn = ns.Api("C_Spell", "GetSpellInfo")
+    if fn then
+        local ok, t = pcall(fn, spellID)
+        if ok and type(t) == "table" and not Kit.IsSecret(t) then
+            local n = plain(t.name)
+            if type(n) == "string" and n ~= "" then return n end
+        end
+    end
+    name = ns.Ask(_G.GetSpellInfo, spellID)
+    if type(name) == "string" and name ~= "" then return name end
+    return nil
 end
 
 local function spellSubtextByID(spellID)
     local sub = ns.Ask(ns.Api("C_Spell", "GetSpellSubtext", "GetSpellSubtext"), spellID)
-    if type(sub) == "string" then return sub end
+    if type(sub) == "string" and sub ~= "" then return sub end
     return nil
+end
+
+local function spellIconByID(spellID)
+    local icon = ns.Ask(ns.Api("C_Spell", "GetSpellTexture", "GetSpellTexture"), spellID)
+    if type(icon) == "number" or (type(icon) == "string" and icon ~= "") then return icon end
+    if type(_G.GetSpellInfo) == "function" then
+        local ok, _, _, tex = pcall(_G.GetSpellInfo, spellID)
+        tex = ok and plain(tex) or nil
+        if type(tex) == "number" or (type(tex) == "string" and tex ~= "") then return tex end
+    end
+    return nil
+end
+
+local requestedLoad = {}
+local function requestSpellLoad(spellID)
+    if type(spellID) ~= "number" or requestedLoad[spellID] then return end
+    local fn = ns.Api("C_Spell", "RequestLoadSpellData")
+    if fn then
+        requestedLoad[spellID] = true
+        pcall(fn, spellID)
+    end
+end
+
+local function isSpellKnownByID(spellID)
+    if type(spellID) ~= "number" then return false end
+    if Kit.Bool(ns.Ask(ns.Api("C_SpellBook", "IsSpellKnown"), spellID)) then return true end
+    if Kit.Bool(ns.Ask(_G.IsPlayerSpell, spellID)) then return true end
+    return Kit.Bool(ns.Ask(_G.IsSpellKnown, spellID)) == true
+end
+
+local function splitFields(s)
+    local f, i, start = {}, 1, 1
+    while true do
+        local comma = s:find(",", start, true)
+        if not comma then
+            f[i] = s:sub(start)
+            break
+        end
+        f[i] = s:sub(start, comma - 1)
+        i = i + 1
+        start = comma + 1
+    end
+    return f[1], f[2], f[3], f[4], f[5]
+end
+
+local parsedCatalog = {}
+local function parseCatalog(classToken)
+    if type(classToken) ~= "string" or classToken == "" then return nil end
+    local cached = parsedCatalog[classToken]
+    if cached ~= nil then return cached or nil end
+    local raw = type(ns.TrainerCatalog) == "table" and ns.TrainerCatalog[classToken]
+    if type(raw) ~= "string" or raw == "" then
+        parsedCatalog[classToken] = false
+        return nil
+    end
+    local list = {}
+    for token in raw:gmatch("[^;]+") do
+        local p1, p2, p3, p4, p5 = splitFields(token)
+        local id, lv = tonumber(p1), tonumber(p2)
+        if id and id > 0 and lv and lv >= 1 then
+            local rk = tonumber(p3)
+            local flt = (p4 and p4 ~= "") and p4 or nil
+            local req = tonumber(p5)
+            list[#list + 1] = {
+                spellID = id,
+                level = lv,
+                rankNum = (rk and rk > 0) and rk or nil,
+                filter = flt,
+                reqTalent = (req and req > 0) and req or nil,
+            }
+        end
+    end
+    parsedCatalog[classToken] = list
+    return list
+end
+
+local function playerFactionTag()
+    if type(UnitFactionGroup) ~= "function" then return nil end
+    local ok, faction = pcall(UnitFactionGroup, "player")
+    faction = ok and plain(faction) or nil
+    if faction == "Alliance" then return "A" end
+    if faction == "Horde" then return "H" end
+    return nil
+end
+
+local function playerRaceToken()
+    if type(UnitRace) ~= "function" then return nil end
+    local ok, _, raceFile = pcall(UnitRace, "player")
+    raceFile = ok and plain(raceFile) or nil
+    if type(raceFile) == "string" and raceFile ~= "" then return raceFile end
+    return nil
+end
+
+local function matchesPlayerFilter(flt)
+    if not flt then return true end
+    if flt == "A" or flt == "H" then
+        local fac = playerFactionTag()
+        return (not fac) or fac == flt
+    end
+    local race = playerRaceToken()
+    return (not race) or race == flt
+end
+
+local function nameRankKey(name, rank, rankNum)
+    if type(name) ~= "string" or name == "" then return nil end
+    local n = rankNum or rankNumber(rank)
+    if n then return name .. "\001#" .. n end
+    return name .. "\001" .. (type(rank) == "string" and rank or "")
+end
+
+local function spellExistsInClient(spellID)
+    if type(spellID) ~= "number" then return true end
+    if ns.Book and type(ns.Book.Exists) == "function" then
+        return ns.Book.Exists(spellID)
+    end
+    local fn = ns.Api("C_Spell", "DoesSpellExist")
+    if not fn then return true end
+    local ok, r = pcall(fn, spellID)
+    if not ok then return true end
+    return Kit.Bool(r) ~= false
 end
 
 local function spellIDFromLink(link)
@@ -187,14 +317,11 @@ function TrainerSpells.CharacterKey()
     return tostring(name) .. "-" .. tostring(realm)
 end
 
-function TrainerSpells.GetClassData(classToken)
+local function getSavedClassData(classToken, myClass)
     local db = ns.DB()
     if not db or type(db.trainerSpells) ~= "table" then return nil end
-    local myClass = ns.PlayerClass()
-    classToken = classToken or myClass
     local data = classToken and db.trainerSpells[classToken]
     if type(data) == "table" and type(data.spells) == "table" and #data.spells > 0 then
-
         if not data.classChecked and classToken == myClass then
             if not TrainerSpells.LooksLikeClassList(data.spells) then
                 db.trainerSpells[classToken] = nil
@@ -206,6 +333,122 @@ function TrainerSpells.GetClassData(classToken)
         return data
     end
     return nil
+end
+
+function TrainerSpells.GetClassData(classToken)
+    local myClass = ns.PlayerClass()
+    classToken = classToken or myClass
+    if not classToken then return nil end
+
+    local saved = getSavedClassData(classToken, myClass)
+    local catalog = parseCatalog(classToken)
+    if not saved and not catalog then return nil end
+
+    local spells = {}
+    local savedByID, savedByNR, usedSaved = {}, {}, {}
+    if saved then
+        for i, e in ipairs(saved.spells) do
+            if type(e) == "table" then
+                if type(e.spellID) == "number" and not savedByID[e.spellID] then
+                    savedByID[e.spellID] = i
+                end
+                local nr = nameRankKey(e.name, e.rank, e.rankNum)
+                if nr and not savedByNR[nr] then
+                    savedByNR[nr] = i
+                end
+            end
+        end
+    end
+
+    local isMyClass = (classToken == myClass)
+    if catalog then
+        for _, cat in ipairs(catalog) do
+            if spellExistsInClient(cat.spellID) then
+                local passFilter = (not isMyClass) or matchesPlayerFilter(cat.filter)
+                if passFilter then
+                    local name = spellNameByID(cat.spellID)
+                    local sub = spellSubtextByID(cat.spellID)
+                    local icon = spellIconByID(cat.spellID)
+                    if not name then
+                        requestSpellLoad(cat.spellID)
+                    else
+                        local rank = sub
+                        if not rank and cat.rankNum then
+                            rank = string.format(ns:L("SBL_RANK"), cat.rankNum)
+                            requestSpellLoad(cat.spellID)
+                        end
+                        local mIdx = savedByID[cat.spellID]
+                        if not mIdx then
+                            local nr = nameRankKey(name, rank, cat.rankNum)
+                            if nr then mIdx = savedByNR[nr] end
+                        end
+                        local m = mIdx and saved.spells[mIdx] or nil
+                        local hasTalent = (not cat.reqTalent) or (not isMyClass)
+                            or isSpellKnownByID(cat.reqTalent) or isSpellKnownByID(cat.spellID)
+                        if m then
+                            usedSaved[mIdx] = true
+                            if hasTalent then
+                                local mLvl = tonumber(m.level)
+                                local level = (mLvl and mLvl > 1) and mLvl or cat.level
+                                local cost = (m.cost ~= nil) and tonumber(m.cost) or nil
+                                if cost == 0 and m.used then cost = nil end
+                                spells[#spells + 1] = {
+                                    spellID = cat.spellID,
+                                    name = m.name or name,
+                                    rank = m.rank or rank,
+                                    rankNum = cat.rankNum or rankNumber(m.rank or rank),
+                                    level = level,
+                                    cost = cost,
+                                    icon = m.icon or icon,
+                                    skillLine = m.skillLine,
+                                    used = m.used,
+                                    reqTalent = cat.reqTalent,
+                                    fromTrainer = true,
+                                }
+                            end
+                        elseif hasTalent then
+                            spells[#spells + 1] = {
+                                spellID = cat.spellID,
+                                name = name,
+                                rank = rank,
+                                rankNum = cat.rankNum,
+                                level = cat.level,
+                                cost = nil,
+                                icon = icon,
+                                reqTalent = cat.reqTalent,
+                                builtIn = true,
+                            }
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if saved then
+        for i, e in ipairs(saved.spells) do
+            if not usedSaved[i] and type(e) == "table" and type(e.name) == "string"
+                and spellExistsInClient(e.spellID) then
+                spells[#spells + 1] = e
+            end
+        end
+    end
+
+    if #spells == 0 then return nil end
+    return {
+        spells = spells,
+        scannedAt = saved and saved.scannedAt or nil,
+        scannedBy = saved and saved.scannedBy or nil,
+        hasTrainerScan = saved ~= nil,
+        fromCatalog = (saved == nil) and (catalog ~= nil),
+        classChecked = true,
+        cleaned = true,
+    }
+end
+
+function TrainerSpells.HasData(classToken)
+    local data = TrainerSpells.GetClassData(classToken)
+    return type(data) == "table" and type(data.spells) == "table" and #data.spells > 0
 end
 
 local function classTabSpells()
@@ -237,9 +480,20 @@ end
 function TrainerSpells.LooksLikeClassList(list)
     if type(list) ~= "table" then return false end
     local ids, names = classTabSpells()
-    if next(ids) == nil and next(names) == nil then return #list >= 15 end
+    local catIDs
+    if type(ns) == "table" and type(ns.PlayerClass) == "function" then
+        local cat = parseCatalog(ns.PlayerClass())
+        if cat then
+            catIDs = {}
+            for _, item in ipairs(cat) do catIDs[item.spellID] = true end
+        end
+    end
+    if next(ids) == nil and next(names) == nil and not catIDs then return #list >= 15 end
     for _, entry in ipairs(list) do
-        if type(entry) == "table" and ((entry.spellID and ids[entry.spellID]) or (entry.name and names[entry.name])) then
+        if type(entry) == "table" and (
+            (entry.spellID and (ids[entry.spellID] or (catIDs and catIDs[entry.spellID])))
+            or (entry.name and names[entry.name])
+        ) then
             return true
         end
     end
@@ -309,7 +563,12 @@ function TrainerSpells.CollectServices()
                     lv = okLv and tonumber(plain(lv)) or nil
                     entry.level = (lv and lv > 0) and lv or 1
                     local okCost, cost = callTrainer("GetTrainerServiceCost", index)
-                    entry.cost = okCost and tonumber(plain(cost)) or 0
+                    cost = okCost and tonumber(plain(cost)) or nil
+                    if info.category == "used" and (not cost or cost <= 0) then
+                        entry.cost = nil
+                    else
+                        entry.cost = cost or 0
+                    end
                     local okIcon, icon = callTrainer("GetTrainerServiceIcon", index)
                     icon = okIcon and plain(icon) or nil
                     if type(icon) == "number" or type(icon) == "string" then entry.icon = icon end
@@ -331,18 +590,38 @@ local function entryKey(e)
 end
 
 function TrainerSpells.MergeList(old, list, replace)
-    if replace or type(old) ~= "table" then return list end
+    local prevByKey = {}
+    if type(old) == "table" then
+        for _, e in ipairs(old) do
+            if type(e) == "table" then prevByKey[entryKey(e)] = e end
+        end
+    end
+    local function carryPrev(e)
+        local prev = prevByKey[entryKey(e)]
+        if prev then
+            if e.cost == nil and type(prev.cost) == "number" and prev.cost > 0 then e.cost = prev.cost end
+            if (tonumber(e.level) or 1) <= 1 and (tonumber(prev.level) or 1) > 1 then e.level = prev.level end
+        end
+        return e
+    end
+    if replace or type(old) ~= "table" then
+        local out = {}
+        for _, e in ipairs(list) do out[#out + 1] = carryPrev(e) end
+        return out
+    end
     local out, index = {}, {}
     for _, e in ipairs(old) do
 
-        if type(e) == "table" and not (e.spellID and not ns.Book.Exists(e.spellID)) then
+        if type(e) == "table" and not (e.spellID and not spellExistsInClient(e.spellID)) then
             out[#out + 1] = e
             index[entryKey(e)] = #out
         end
     end
     for _, e in ipairs(list) do
-        local at = index[entryKey(e)]
-        if at then out[at] = e else out[#out + 1] = e end
+        local k = entryKey(e)
+        local at = index[k]
+        local merged = carryPrev(e)
+        if at then out[at] = merged else out[#out + 1] = merged end
     end
     return out
 end
@@ -448,28 +727,19 @@ local function getKnownIndex()
     return knownIndex or {}
 end
 
-local function isSpellKnownByID(spellID)
-    if type(spellID) ~= "number" then return false end
-    if Kit.Bool(ns.Ask(ns.Api("C_SpellBook", "IsSpellKnown"), spellID)) then return true end
-    if Kit.Bool(ns.Ask(_G.IsPlayerSpell, spellID)) then return true end
-    return Kit.Bool(ns.Ask(_G.IsSpellKnown, spellID)) == true
-end
-
 function TrainerSpells.IsEntryLearned(entry, data)
     if type(entry) ~= "table" then return false end
-    if entry.spellID then
-
-        if isSpellKnownByID(entry.spellID) then return true end
-        return (entry.used and data and data.scannedBy == TrainerSpells.CharacterKey()) and true or false
-    end
-    local rec = getKnownIndex()[entry.name]
+    if entry.spellID and isSpellKnownByID(entry.spellID) then return true end
+    local rec = entry.name and getKnownIndex()[entry.name] or nil
     if rec then
-        if not entry.rank or rec.ranks[entry.rank] then return true end
-        local num = rankNumber(entry.rank)
-        if not num then return true end
-
-        if rec.maxRank >= num then return true end
-        if rec.maxRank == 0 and num <= 1 then return true end
+        if entry.rank and entry.rank ~= "" and rec.ranks[entry.rank] then return true end
+        local num = entry.rankNum or rankNumber(entry.rank)
+        if num then
+            if rec.maxRank >= num then return true end
+            if rec.maxRank == 0 and num <= 1 then return true end
+        elseif not entry.rank or entry.rank == "" then
+            if rec.maxRank == 0 then return true end
+        end
     end
     if entry.used and data and data.scannedBy == TrainerSpells.CharacterKey() then return true end
     return false
@@ -499,31 +769,54 @@ end
 local function sortRows(a, b)
     if a.level ~= b.level then return a.level < b.level end
     if a.name ~= b.name then return a.name < b.name end
-    return (rankNumber(a.rank) or 0) < (rankNumber(b.rank) or 0)
+    return (a.rankNum or rankNumber(a.rank) or 0) < (b.rankNum or rankNumber(b.rank) or 0)
 end
 
 function TrainerSpells.BuildView()
-    local view = { rows = {}, availableCount = 0, availableCost = 0 }
+    local view = {
+        rows = {},
+        availableCount = 0,
+        availableCost = 0,
+        availableKnownCostCount = 0,
+        availableUnknownCostCount = 0,
+    }
     local data = TrainerSpells.GetClassData()
     view.playerLevel = TrainerSpells.GetPlayerLevel()
     view.maxLevel = math.max(TrainerSpells.GetMaxLevel(), view.playerLevel)
     if not data then return view end
     view.hasData = true
     view.scannedAt = data.scannedAt
+    view.hasTrainerScan = data.hasTrainerScan == true
+    view.fromCatalog = data.fromCatalog == true
     for _, entry in ipairs(data.spells) do
         if type(entry) == "table" and type(entry.name) == "string" then
             local level = levelLearned(entry)
             local learned = TrainerSpells.IsEntryLearned(entry, data)
-            local availableNow = (not learned) and level <= view.playerLevel
+            local talentMissing = entry.reqTalent and not isSpellKnownByID(entry.reqTalent)
+            local availableNow = (not learned) and (not talentMissing) and level <= view.playerLevel
+            local cost = (entry.cost ~= nil) and tonumber(entry.cost) or nil
             if level <= view.maxLevel then
                 view.rows[#view.rows + 1] = {
-                    name = entry.name, rank = entry.rank, level = level, cost = tonumber(entry.cost) or 0,
-                    icon = entry.icon, spellID = entry.spellID, learned = learned, availableNow = availableNow,
+                    name = entry.name,
+                    rank = entry.rank,
+                    rankNum = entry.rankNum,
+                    level = level,
+                    cost = cost,
+                    icon = entry.icon,
+                    spellID = entry.spellID,
+                    learned = learned,
+                    availableNow = availableNow,
+                    builtIn = entry.builtIn and true or false,
                 }
             end
             if availableNow then
                 view.availableCount = view.availableCount + 1
-                view.availableCost = view.availableCost + (tonumber(entry.cost) or 0)
+                if cost ~= nil then
+                    view.availableCost = view.availableCost + cost
+                    view.availableKnownCostCount = view.availableKnownCostCount + 1
+                else
+                    view.availableUnknownCostCount = view.availableUnknownCostCount + 1
+                end
             end
         end
     end
@@ -536,7 +829,9 @@ function TrainerSpells.CountLearnable(atLevel)
     if not data then return 0 end
     local count = 0
     for _, entry in ipairs(data.spells) do
-        if type(entry) == "table" and (tonumber(entry.level) or 1) <= atLevel and not TrainerSpells.IsEntryLearned(entry, data) then
+        if type(entry) == "table" and levelLearned(entry) <= atLevel
+            and not (entry.reqTalent and not isSpellKnownByID(entry.reqTalent))
+            and not TrainerSpells.IsEntryLearned(entry, data) then
             count = count + 1
         end
     end
@@ -615,7 +910,8 @@ local function decorateSpellTooltip(tip, spellID, show)
     local added = false
     if not isSpellKnownByID(spellID) then
         for _, entry in ipairs(sameName) do
-            local matches = (entry.spellID == spellID) or (hoveredRank and rankNumber(entry.rank) == hoveredRank)
+            local entryRank = entry.rankNum or rankNumber(entry.rank)
+            local matches = (entry.spellID == spellID) or (hoveredRank and entryRank == hoveredRank)
                 or (not hoveredRank and not entry.rank)
             if matches then
                 if not TrainerSpells.IsEntryLearned(entry, data) then
@@ -631,7 +927,7 @@ local function decorateSpellTooltip(tip, spellID, show)
 
     local best
     for _, entry in ipairs(sameName) do
-        local num = rankNumber(entry.rank)
+        local num = entry.rankNum or rankNumber(entry.rank)
         if num and (not hoveredRank or num > hoveredRank) and not TrainerSpells.IsEntryLearned(entry, data) then
             if not best or num < best.num then best = { num = num, level = tonumber(entry.level) or 1 } end
         end
@@ -681,11 +977,19 @@ on("TRAINER_UPDATE", function()
     if trainerOpen then queueScan(0.3) end
 end)
 on("TRAINER_CLOSED", function() trainerOpen = false end)
-for _, event in ipairs({ "SPELLS_CHANGED", "LEARNED_SPELL_IN_SKILL_LINE", "LEARNED_SPELL_IN_TAB" }) do
+for _, event in ipairs({ "SPELLS_CHANGED", "LEARNED_SPELL_IN_SKILL_LINE", "LEARNED_SPELL_IN_TAB", "PLAYER_TALENT_UPDATE", "TRAIT_CONFIG_UPDATED" }) do
     on(event, function()
         Kit.Defer("BayzUI-BuffDispel.known", TrainerSpells.InvalidateKnown)
     end)
 end
+on("SPELL_DATA_LOAD_RESULT", function(spellID)
+    spellID = tonumber(plain(spellID))
+    if spellID and requestedLoad[spellID] then
+        Kit.Defer("BayzUI-BuffDispel.spellData", function()
+            if ns.RequestSpellsByLevelRefresh then ns:RequestSpellsByLevelRefresh() end
+        end)
+    end
+end)
 on("PLAYER_LEVEL_UP", function(level)
     local newLevel = tonumber(plain(level))
     TrainerSpells.levelOverride = newLevel

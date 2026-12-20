@@ -175,6 +175,11 @@ function Cells.Setup(cell, section)
     wrap(cell, "OnEnter", Cells.ENTER_SNIPPET)
     wrap(cell, "OnLeave", Cells.LEAVE_SNIPPET)
     wrap(cell, "OnHide", Cells.LEAVE_SNIPPET)
+    if cell.HookScript then
+        cell:HookScript("OnHide", function(self)
+            if ns.Board and ns.Board.CellLeave then ns.Board.CellLeave(self) end
+        end)
+    end
     if section.role == "BUFF" then wrap(cell, "OnClick", Cells.WHEEL_SNIPPET) end
     pcall(cell.SetAttribute, cell, "alt-type1", "target")
     cell._attrs["alt-type1"] = "target"
@@ -260,6 +265,18 @@ end
 
 function Cells.Build(board)
     if Cells.built then return end
+    if not ns.Protectable() then
+        Cells.pendingAll = true
+        Kit.AfterCombat("BayzUI-BuffDispel.build", function()
+            Cells.Build(board)
+            if ns.Board then
+                if ns.Board.PlaceBoard then ns.Board.PlaceBoard() end
+                if ns.Board.LayoutNow then ns.Board.LayoutNow() end
+            end
+            Cells.ApplyAll()
+        end)
+        return
+    end
     Cells.built = true
     local okH, handler = pcall(CreateFrame, "Frame", nil, UIParent, "SecureHandlerBaseTemplate")
     Cells.handler = okH and handler or nil
@@ -330,8 +347,9 @@ function Cells.ConfigureHeaders()
             }
             for k, v in pairs(attrs) do
                 if h["bzA_" .. k] ~= v then
-                    h["bzA_" .. k] = v
-                    pcall(h.SetAttribute, h, k, v)
+                    if pcall(h.SetAttribute, h, k, v) then
+                        h["bzA_" .. k] = v
+                    end
                 end
             end
         end
@@ -362,12 +380,13 @@ function Cells.ConfigureHeaders()
 
     for _, cell in ipairs(Cells.list) do
         if cell.bzPet and cell.bzWatched ~= room then
-            cell.bzWatched = room
-            if room and type(RegisterUnitWatch) == "function" then
-                pcall(RegisterUnitWatch, cell)
+            if room then
+                if type(RegisterUnitWatch) ~= "function" or pcall(RegisterUnitWatch, cell) then
+                    cell.bzWatched = true
+                end
             else
                 if type(UnregisterUnitWatch) == "function" then pcall(UnregisterUnitWatch, cell) end
-                pcall(cell.Hide, cell)
+                if pcall(cell.Hide, cell) then cell.bzWatched = false end
             end
         end
     end
@@ -384,17 +403,16 @@ end
 
 function Cells.ConfigureTarget(section, hidden)
     local t = section.target
-    if not t then return end
+    if not t or not ns.Protectable() then return end
     local want = Cells.TargetMode() ~= "off" and not hidden
     if t.bzDriver == want then return end
-    t.bzDriver = want
     if want then
-        if type(RegisterAttributeDriver) == "function" then
-            pcall(RegisterAttributeDriver, t, "state-visibility", Cells.TARGET_DRIVER)
+        if type(RegisterAttributeDriver) ~= "function" or pcall(RegisterAttributeDriver, t, "state-visibility", Cells.TARGET_DRIVER) then
+            t.bzDriver = true
         end
     else
         if type(UnregisterAttributeDriver) == "function" then pcall(UnregisterAttributeDriver, t, "state-visibility") end
-        pcall(t.Hide, t)
+        if pcall(t.Hide, t) then t.bzDriver = false end
     end
 end
 
@@ -508,8 +526,9 @@ function Cells.Apply(cell)
     local function set(key, value)
         written[key] = true
         if not ALWAYS[key] and cell._attrs[key] == value then return end
-        cell._attrs[key] = value
-        pcall(cell.SetAttribute, cell, key, value)
+        if pcall(cell.SetAttribute, cell, key, value) then
+            cell._attrs[key] = value
+        end
     end
     set("alt-type1", "target")
     for i = 1, 4 do
@@ -545,8 +564,9 @@ function Cells.Apply(cell)
 
     for key in pairs(cell._attrs) do
         if not written[key] then
-            cell._attrs[key] = nil
-            pcall(cell.SetAttribute, cell, key, nil)
+            if pcall(cell.SetAttribute, cell, key, nil) then
+                cell._attrs[key] = nil
+            end
         end
     end
     cell.bound = b

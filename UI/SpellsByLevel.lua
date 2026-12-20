@@ -16,7 +16,9 @@ local ROW_H = 24
 local COMPACT_ROW_H = 22
 
 function SpellsByLevelUI.FormatMoney(copper)
-    copper = tonumber(copper) or 0
+    if copper == nil then return "|cff7a8c99—|r" end
+    copper = tonumber(copper)
+    if copper == nil then return "|cff7a8c99—|r" end
     if copper <= 0 then return ns:L("SBL_FREE") end
     local fn = (C_CurrencyInfo and C_CurrencyInfo.GetCoinTextureString) or _G.GetCoinTextureString
     if type(fn) == "function" then
@@ -41,7 +43,7 @@ end
 
 local function isNewSpell(row)
     local rankNumber = ns.TrainerSpells and ns.TrainerSpells.RankNumber
-    local num = rankNumber and rankNumber(row.rank)
+    local num = row.rankNum or (rankNumber and rankNumber(row.rank))
     return num == nil or num == 1
 end
 
@@ -57,18 +59,18 @@ local function spellLabel(row)
     return row.name
 end
 
-local function makeCloseButton(parent, onClick)
+local function makeCloseButton(parent, onClick, tone)
     local close = CreateFrame("Button", nil, parent, BACKDROP_TEMPLATE)
     close:SetSize(22, 22)
     close:SetFrameLevel(parent:GetFrameLevel() + 3)
     ns.UIKit:ApplyBackdrop(close)
     close:SetBackdropColor(0.114, 0.157, 0.192, 0.96)
     close:SetBackdropBorderColor(0.204, 0.298, 0.357, 1)
-    if ns.Skin then ns.Skin.Button(close, "red") end
     local txt = close:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     txt:SetPoint("CENTER")
     txt:SetTextColor(0.655, 0.725, 0.773)
     close.label = txt
+    if ns.Skin then ns.Skin.Button(close, tone or "red") end
     close:SetScript("OnEnter", function(self)
         self:SetBackdropBorderColor(ACCENT_R, ACCENT_G, ACCENT_B, 1)
         txt:SetTextColor(0.929, 0.957, 0.969)
@@ -89,6 +91,49 @@ local function makeCloseButton(parent, onClick)
     return close
 end
 
+local function lowerText(str)
+    str = Kit.Str(str) or ""
+    local s = str:lower()
+    s = s:gsub("\208([\144-\159])", function(c) return "\208" .. string.char(c:byte() + 32) end)
+    s = s:gsub("\208([\160-\175])", function(c) return "\209" .. string.char(c:byte() - 32) end)
+    s = s:gsub("\208\129", "\209\145")
+    return s
+end
+
+function SpellsByLevelUI.FilterView(view, query, learnableOnly)
+    if type(view) ~= "table" then return view end
+    local q = lowerText((Kit.Str(query) or ""):match("^%s*(.-)%s*$") or "")
+    local active = (q ~= "") or (learnableOnly == true)
+    if not active then return view end
+    local rows = {}
+    for _, row in ipairs(view.rows or {}) do
+        local keep = true
+        if learnableOnly and not row.availableNow then keep = false end
+        if keep and q ~= "" then
+            local nm = lowerText(row.name or "")
+            local rk = lowerText(row.rank or "")
+            local lv = tostring(row.level or "")
+            if not (nm:find(q, 1, true) or rk:find(q, 1, true) or lv:find(q, 1, true)) then
+                keep = false
+            end
+        end
+        if keep then rows[#rows + 1] = row end
+    end
+    return {
+        hasData = view.hasData,
+        hasTrainerScan = view.hasTrainerScan,
+        fromCatalog = view.fromCatalog,
+        playerLevel = view.playerLevel,
+        availableCount = view.availableCount,
+        availableCost = view.availableCost,
+        availableKnownCostCount = view.availableKnownCostCount,
+        availableUnknownCostCount = view.availableUnknownCostCount,
+        scannedAt = view.scannedAt,
+        rows = rows,
+        filtered = true,
+    }
+end
+
 local function rowOnEnter(row)
     local data = row.data
     if not data or not GameTooltip then return end
@@ -106,7 +151,11 @@ local function rowOnEnter(row)
         if data.rank then GameTooltip:AddLine(rankText(data.rank), 0.655, 0.725, 0.773, true) end
         GameTooltip:AddLine(string.format(ns:L("SBL_REQ_LEVEL"), data.level), 0.929, 0.957, 0.969)
     end
-    GameTooltip:AddLine(ns:L("SBL_COST") .. ": " .. SpellsByLevelUI.FormatMoney(data.cost), 0.929, 0.957, 0.969)
+    if data.cost ~= nil then
+        GameTooltip:AddLine(ns:L("SBL_COST") .. ": " .. SpellsByLevelUI.FormatMoney(data.cost), 0.929, 0.957, 0.969)
+    else
+        GameTooltip:AddLine(ns:L("SBL_COST") .. ": — (" .. ns:L("SBL_COST_UNKNOWN") .. ")", 0.655, 0.725, 0.773)
+    end
     if data.learned then
         GameTooltip:AddLine(ns:L("SBL_LEARNED"), 0.45, 0.50, 0.54)
     elseif data.availableNow then
@@ -201,7 +250,12 @@ local function setupSpellRow(list, row, data)
     row.icon:SetSize(iconSize, iconSize)
     row.icon:SetTexture(data.icon or QUESTION_ICON)
 
-    local costWidth = list.compact and 74 or 96
+    local costWidth
+    if data.cost == nil then
+        costWidth = 22
+    else
+        costWidth = list.compact and 66 or 92
+    end
     row.cost:SetWidth(costWidth)
     row.cost:SetText(SpellsByLevelUI.FormatMoney(data.cost))
 
@@ -235,6 +289,37 @@ local function setupSpellRow(list, row, data)
     end
 end
 
+local function skinScrollBar(scroll)
+    if not (scroll and ns.Skin and type(ns.Skin.Scroll) == "function") then return end
+    local sb = scroll.ScrollBar
+    if not sb then return end
+    for _, key in ipairs({ "ScrollUpButton", "ScrollDownButton", "Top", "Bottom", "Middle", "trackBG", "Background" }) do
+        local region = sb[key]
+        if region and region.Hide then region:Hide() end
+    end
+    if sb.SetWidth then sb:SetWidth(8) end
+    local trackTex = sb.__bzTrackTex
+    if not trackTex and sb.CreateTexture then
+        trackTex = sb:CreateTexture(nil, "BACKGROUND")
+        trackTex:SetPoint("TOP", sb, "TOP", 0, 0)
+        trackTex:SetPoint("BOTTOM", sb, "BOTTOM", 0, 0)
+        trackTex:SetWidth(8)
+        sb.__bzTrackTex = trackTex
+    end
+    local thumbTex = sb.__bzThumbTex
+    if not thumbTex and sb.CreateTexture then
+        local oldThumb = sb.ThumbTexture or (sb.GetThumbTexture and sb:GetThumbTexture())
+        if oldThumb and oldThumb.SetAlpha then oldThumb:SetAlpha(0) end
+        thumbTex = sb:CreateTexture(nil, "OVERLAY")
+        thumbTex:SetSize(6, 32)
+        if sb.SetThumbTexture then pcall(sb.SetThumbTexture, sb, thumbTex) end
+        sb.__bzThumbTex = thumbTex
+    end
+    if trackTex and thumbTex then
+        pcall(ns.Skin.Scroll, trackTex, thumbTex)
+    end
+end
+
 function SpellsByLevelUI.CreateList(parent, opts)
     local list = { rows = {}, compact = opts and opts.compact or false }
 
@@ -247,6 +332,8 @@ function SpellsByLevelUI.CreateList(parent, opts)
             local nextScroll = math.max(0, math.min(maxScroll, self:GetVerticalScroll() - delta * 40))
             self:SetVerticalScroll(nextScroll)
         end)
+    else
+        skinScrollBar(scroll)
     end
     list.scroll = scroll
 
@@ -293,7 +380,7 @@ function SpellsByLevelUI.RenderList(list, view)
         list.empty:SetText(ns:L("SBL_EMPTY"))
         list.empty:Show()
     elseif #view.rows == 0 then
-        list.empty:SetText(ns:L("SBL_ALL_LEARNED"))
+        list.empty:SetText(ns:L(view.filtered and "SBL_NO_MATCH" or "SBL_ALL_LEARNED"))
         list.empty:Show()
     else
         list.empty:Hide()
@@ -344,6 +431,13 @@ end
 local function summaryText(view)
     if not view.hasData then return "" end
     if view.availableCount > 0 then
+        local knownCount = tonumber(view.availableKnownCostCount) or 0
+        local unknownCount = tonumber(view.availableUnknownCostCount) or 0
+        if unknownCount > 0 and knownCount == 0 then
+            return string.format(ns:L("SBL_SUMMARY_NOCOST"), view.availableCount)
+        elseif unknownCount > 0 then
+            return string.format(ns:L("SBL_SUMMARY"), view.availableCount, SpellsByLevelUI.FormatMoney(view.availableCost) .. "+")
+        end
         return string.format(ns:L("SBL_SUMMARY"), view.availableCount, SpellsByLevelUI.FormatMoney(view.availableCost))
     end
     return ns:L("SBL_SUMMARY_NONE")
@@ -363,10 +457,23 @@ function ns:CreateSpellsByLevelWindow()
     ns.UIKit:ApplyBackdrop(win, 1, 1)
     win:SetBackdropColor(0.071, 0.094, 0.122, 0.97)
     win:SetBackdropBorderColor(0.204, 0.298, 0.357, 1)
-    if ns.Skin then ns.Skin.Window(win) end
+    local lookWin = rawget(_G, "BayzUILook")
+    if type(lookWin) == "table" and type(lookWin.Panel) == "function" then
+        pcall(lookWin.Panel, win, "window")
+    elseif ns.Skin then
+        ns.Skin.Window(win)
+    end
+    if type(lookWin) == "table" and type(lookWin.WindowRim) == "function" then
+        pcall(lookWin.WindowRim, win, { ACCENT_R, ACCENT_G, ACCENT_B })
+    end
     win:Hide()
     if UISpecialFrames then
         tinsert(UISpecialFrames, "BayzUIBuffDispelSpellsByLevel")
+    end
+    local pad = ns.GamePad or rawget(_G, "BayzUI_GamePad")
+    if type(pad) == "table" then
+        if type(pad.KeepOnScreen) == "function" then pcall(pad.KeepOnScreen, win) end
+        if type(pad.RegisterWindow) == "function" then pcall(pad.RegisterWindow, win, { close = function() win:Hide() end }) end
     end
 
     local top = CreateFrame("Frame", nil, win, BACKDROP_TEMPLATE)
@@ -409,15 +516,70 @@ function ns:CreateSpellsByLevelWindow()
     close.label:SetText("X")
 
     local summary = win:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    summary:SetPoint("TOPLEFT", 16, -64)
-    summary:SetPoint("TOPRIGHT", -16, -64)
+    summary:SetPoint("TOPLEFT", 16, -62)
+    summary:SetPoint("TOPRIGHT", -16, -62)
     summary:SetJustifyH("LEFT")
     summary:SetWordWrap(false)
     summary:SetTextColor(ACCENT_R, ACCENT_G, ACCENT_B)
     win.summary = summary
 
+    local learnableBtn = CreateFrame("Button", nil, win, BACKDROP_TEMPLATE)
+    learnableBtn:SetSize(134, 24)
+    learnableBtn:SetPoint("TOPRIGHT", win, "TOPRIGHT", -12, -84)
+    ns.UIKit:ApplyBackdrop(learnableBtn)
+    learnableBtn.label = learnableBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    learnableBtn.label:SetPoint("CENTER")
+    if ns.Skin then ns.Skin.Button(learnableBtn, "steel") end
+    win.learnableOnly = false
+    win.learnableBtn = learnableBtn
+
+    local searchWrap = CreateFrame("Frame", nil, win, BACKDROP_TEMPLATE)
+    searchWrap:SetPoint("TOPLEFT", win, "TOPLEFT", 12, -84)
+    searchWrap:SetPoint("RIGHT", learnableBtn, "LEFT", -8, 0)
+    searchWrap:SetHeight(24)
+    ns.UIKit:ApplyBackdrop(searchWrap)
+    if ns.Skin then ns.Skin.Input(searchWrap) end
+    local searchEdit = CreateFrame("EditBox", nil, searchWrap)
+    searchEdit:SetAutoFocus(false)
+    searchEdit:SetFontObject(GameFontHighlightSmall)
+    searchEdit:SetTextColor(0.929, 0.957, 0.969)
+    searchEdit:SetPoint("TOPLEFT", 8, -2)
+    searchEdit:SetPoint("BOTTOMRIGHT", -22, 2)
+    local searchPh = searchEdit:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    searchPh:SetPoint("LEFT", 2, 0)
+    local clearBtn = CreateFrame("Button", nil, searchWrap)
+    clearBtn:SetSize(18, 18)
+    clearBtn:SetPoint("RIGHT", -3, 0)
+    clearBtn.label = clearBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    clearBtn.label:SetPoint("CENTER")
+    clearBtn.label:SetText("x")
+    clearBtn.label:SetTextColor(0.655, 0.725, 0.773)
+    clearBtn:Hide()
+    clearBtn:SetScript("OnClick", function()
+        searchEdit:SetText("")
+        searchEdit:ClearFocus()
+        ns:RefreshSpellsByLevel()
+    end)
+    win.searchEdit, win.searchPh, win.clearBtn = searchEdit, searchPh, clearBtn
+
+    searchEdit:SetScript("OnTextChanged", function(self)
+        local txt = self:GetText() or ""
+        searchPh:SetShown(txt == "" and not self:HasFocus())
+        clearBtn:SetShown(txt ~= "")
+        ns:RefreshSpellsByLevel()
+    end)
+    searchEdit:SetScript("OnEditFocusGained", function() searchPh:Hide() end)
+    searchEdit:SetScript("OnEditFocusLost", function(self) searchPh:SetShown((self:GetText() or "") == "") end)
+    searchEdit:SetScript("OnEscapePressed", function(self) self:SetText(""); self:ClearFocus() end)
+
+    learnableBtn:SetScript("OnClick", function()
+        win.learnableOnly = not win.learnableOnly
+        if ns.Skin then ns.Skin.Button(learnableBtn, win.learnableOnly and "green" or "steel") end
+        ns:RefreshSpellsByLevel()
+    end)
+
     local list = SpellsByLevelUI.CreateList(win, { compact = false })
-    list.scroll:SetPoint("TOPLEFT", win, "TOPLEFT", 12, -88)
+    list.scroll:SetPoint("TOPLEFT", win, "TOPLEFT", 12, -114)
     list.scroll:SetPoint("BOTTOMRIGHT", win, "BOTTOMRIGHT", -32, 12)
     win.list = list
 
@@ -472,8 +634,30 @@ local function createDock()
     ns.UIKit:ApplyBackdrop(panel, 1, 1)
     panel:SetBackdropColor(0.071, 0.094, 0.122, 0.96)
     panel:SetBackdropBorderColor(0.204, 0.298, 0.357, 1)
-    if ns.Skin then ns.Skin.Card(panel) end
+    local lookDock = rawget(_G, "BayzUILook")
+    if type(lookDock) == "table" and type(lookDock.Panel) == "function" then
+        pcall(lookDock.Panel, panel, "card")
+    elseif ns.Skin then
+        ns.Skin.Card(panel)
+    end
+    if type(lookDock) == "table" and type(lookDock.WindowRim) == "function" then
+        pcall(lookDock.WindowRim, panel, { ACCENT_R, ACCENT_G, ACCENT_B })
+    end
     panel:Hide()
+
+    local accentTop = panel:CreateTexture(nil, "ARTWORK")
+    accentTop:SetColorTexture(ACCENT_R, ACCENT_G, ACCENT_B, 0.95)
+    accentTop:SetPoint("TOPLEFT", panel, "TOPLEFT", 1, -1)
+    accentTop:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -1, -1)
+    accentTop:SetHeight(2)
+    panel.accentTop = accentTop
+
+    local headerDivider = panel:CreateTexture(nil, "ARTWORK")
+    headerDivider:SetColorTexture(ACCENT_R, ACCENT_G, ACCENT_B, 0.32)
+    headerDivider:SetPoint("TOPLEFT", panel, "TOPLEFT", 8, -28)
+    headerDivider:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -8, -28)
+    headerDivider:SetHeight(1)
+    panel.headerDivider = headerDivider
 
     local title = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     title:SetPoint("TOPLEFT", 10, -9)
@@ -487,7 +671,7 @@ local function createDock()
         local db = BayzUI_BuffDispelDB
         if db then db.spellbookDockCollapsed = not db.spellbookDockCollapsed end
         ns:UpdateSpellbookPanel()
-    end)
+    end, "steel")
     toggle:SetPoint("TOPRIGHT", -6, -5)
     toggle.tipKey = "SBL_TOGGLE_TIP"
     panel.toggle = toggle
@@ -504,6 +688,23 @@ local function createDock()
     list.scroll:SetPoint("TOPLEFT", panel, "TOPLEFT", 6, -50)
     list.scroll:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -28, 8)
     panel.list = list
+
+    local hintDivider = panel:CreateTexture(nil, "ARTWORK")
+    hintDivider:SetColorTexture(0.204, 0.298, 0.357, 0.65)
+    hintDivider:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 8, 24)
+    hintDivider:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -8, 24)
+    hintDivider:SetHeight(1)
+    hintDivider:Hide()
+    panel.hintDivider = hintDivider
+
+    local hint = panel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    hint:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 8, 6)
+    hint:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -8, 6)
+    hint:SetJustifyH("LEFT")
+    hint:SetWordWrap(false)
+    hint:SetTextColor(0.56, 0.65, 0.72)
+    hint:Hide()
+    panel.hint = hint
 
     dock = panel
     ns.spellbookPanel = panel
@@ -529,6 +730,9 @@ function ns:UpdateSpellbookPanel()
         panel:SetSize(34, 34)
         panel.title:Hide()
         panel.summary:Hide()
+        if panel.headerDivider then panel.headerDivider:Hide() end
+        if panel.hintDivider then panel.hintDivider:Hide() end
+        if panel.hint then panel.hint:Hide() end
         panel.list.scroll:Hide()
         panel.list.empty:Hide()
         panel.toggle.label:SetText(">")
@@ -541,6 +745,7 @@ function ns:UpdateSpellbookPanel()
     if not (panel:IsShown() and panel.list.scroll:IsShown()) then panel.list.wantScroll = true end
     panel.title:Show()
     panel.summary:Show()
+    if panel.headerDivider then panel.headerDivider:Show() end
     panel.list.scroll:Show()
     panel.toggle.label:SetText("<")
     panel:Show()
@@ -581,17 +786,50 @@ function ns:RefreshSpellsByLevel()
         local sub = (type(className) == "string" and className or "")
         if view.scannedAt and view.scannedAt > 0 and type(date) == "function" then
             sub = sub .. " · " .. string.format(self:L("SBL_SCANNED"), date("%Y-%m-%d %H:%M", view.scannedAt))
+        elseif view.hasData and not view.hasTrainerScan then
+            sub = (sub ~= "" and (sub .. " · ") or "") .. self:L("SBL_CATALOG_HINT")
         end
         win.sub:SetText(sub)
         ns.UIKit:FitFontString(win.sub, 340, 1)
         win.summary:SetText(summary)
         ns.UIKit:FitFontString(win.summary, 400, 1)
-        SpellsByLevelUI.RenderList(win.list, view)
+        if win.searchPh then
+            win.searchPh:SetText(self:L("SBL_SEARCH_PLACEHOLDER"))
+            win.searchPh:SetShown((win.searchEdit:GetText() or "") == "" and not win.searchEdit:HasFocus())
+        end
+        if win.learnableBtn then
+            win.learnableBtn.label:SetText(self:L("SBL_FILTER_LEARNABLE"))
+            if ns.UIKit and ns.UIKit.SizeButtonToText then
+                ns.UIKit:SizeButtonToText(win.learnableBtn, win.learnableBtn.label, 110, 210, 18)
+            else
+                local tw = win.learnableBtn.label.GetUnboundedStringWidth and win.learnableBtn.label:GetUnboundedStringWidth()
+                    or (win.learnableBtn.label:GetStringWidth() or 116)
+                local w = math.min(210, math.max(110, math.ceil(tw + 18)))
+                win.learnableBtn:SetWidth(w)
+                ns.UIKit:FitFontString(win.learnableBtn.label, w - 10, 1)
+            end
+            if ns.Skin then ns.Skin.Button(win.learnableBtn, win.learnableOnly and "green" or "steel") end
+        end
+        local query = win.searchEdit and win.searchEdit:GetText() or ""
+        local filtered = SpellsByLevelUI.FilterView(view, query, win.learnableOnly)
+        SpellsByLevelUI.RenderList(win.list, filtered)
     end
     if dockShown then
         dock.title:SetText(self:L("SBL_TITLE"))
         dock.summary:SetText(summary)
         ns.UIKit:FitFontString(dock.summary, 256, 1)
+        local showHint = view.hasData and not view.hasTrainerScan
+        if dock.hint and dock.hintDivider then
+            dock.list.scroll:ClearAllPoints()
+            dock.list.scroll:SetPoint("TOPLEFT", dock, "TOPLEFT", 6, -50)
+            dock.list.scroll:SetPoint("BOTTOMRIGHT", dock, "BOTTOMRIGHT", -28, showHint and 28 or 8)
+            dock.hintDivider:SetShown(showHint)
+            dock.hint:SetShown(showHint)
+            if showHint then
+                dock.hint:SetText(self:L("SBL_CATALOG_HINT"))
+                ns.UIKit:FitFontString(dock.hint, 260, 1)
+            end
+        end
         SpellsByLevelUI.RenderList(dock.list, view)
     end
 end

@@ -1,3 +1,33 @@
+--===========================================================================
+-- BayzUI shared : Libs/BayzUIKit/Kit.lua
+-- Small building blocks for the BayzUI addons. The same file ships in each
+-- addon that uses it; the newest copy fills the shared table (_G.BayzUIKit)
+-- and the older copies use it.
+--===========================================================================
+-- 1. Combat: InCombat(), AfterCombat(key, fn) (protected changes wait for the
+--    end of combat, in order, one per key), IsForever().
+-- 2. Secret values: IsSecret, Num, Str, Bool (nil for a secret or unusable
+--    value) and Tri (yes / no / unknown; unknown never turns into no).
+-- 3. Kit.Items: item data that arrives late or is forgotten by the client.
+--    "loading" until the game answers, "missing" only on the game's word, a
+--    value once seen is kept.
+-- 4. Defer(key, fn) on the next frame, Job(key, fn, opts) spread over frames.
+-- 5. On / OnUnit / Off: events; a missing event never breaks the file.
+-- 6. Kit.Dev: the read-only developer API (_G.BayzUI_DevAPI).
+-- 7. Kit.CVar: game settings changed by an addon and given back.
+-- 8. Migrate(db, steps): numbered saved-data steps, each once.
+-- 9. Cut(text, maxBytes): never splits a UTF-8 character.
+--
+-- Rules for the addons:
+-- * Call through the table (Kit.Items.Get(...)); do not keep a function of
+--   it in a local: a newer copy loaded later replaces the functions.
+-- * No API raises. Errors inside the functions handed to the kit (queued,
+--   deferred, jobs, events, callbacks) go to the game's error handler with
+--   their stack and never stop the others.
+-- * Nothing runs per frame while there is nothing to do.
+-- * Everything kept between calls lives in lib._state, shared by every copy,
+--   so a newer copy keeps what an older one queued. A newer version keeps
+--   the shape of _state (adds fields, never renames them).
 local ADDON_NAME, ns = ...
 local type, pairs, ipairs, next, pcall, xpcall, select, tonumber, tostring, setmetatable =
     type, pairs, ipairs, next, pcall, xpcall, select, tonumber, tostring, setmetatable
@@ -9,6 +39,8 @@ local co_create, co_resume, co_status, co_running, co_yield =
 
 local LIB_VERSION = 3
 
+-- one table for every copy, so a newer copy loaded later updates the
+-- functions the older addons already hold
 local lib = _G.BayzUIKit
 if type(lib) ~= "table" then
     lib = {}
@@ -21,6 +53,9 @@ if (tonumber(lib.version) or 0) >= LIB_VERSION then return end
 lib.version = LIB_VERSION
 lib.owner = type(ADDON_NAME) == "string" and ADDON_NAME or nil
 
+-----------------------------------------------------------------------------
+-- Shared state (kept by a newer copy)
+-----------------------------------------------------------------------------
 local S = lib._state
 if type(S) ~= "table" then
     S = {}
@@ -46,6 +81,11 @@ local function weakField(t, name)
     return v
 end
 
+-----------------------------------------------------------------------------
+-- Errors: every function handed to the kit runs through xpcall; the error
+-- goes to the game's handler (with the stack of the error) and the caller
+-- goes on.
+-----------------------------------------------------------------------------
 local function report(err)
     local get = geterrorhandler
     local handler = type(get) == "function" and get() or nil
@@ -53,6 +93,7 @@ local function report(err)
     return err
 end
 
+-- the game's xpcall passes extra arguments on; plain Lua 5.1 does not
 local XPCALL_ARGS
 do
     local ok, v = xpcall(function(a) return a end, report, true)
@@ -68,6 +109,7 @@ local function safecall(fn, ...)
     return xpcall(function() return fn(unpack(args, 1, n)) end, report)
 end
 
+-- Kit.SafeCall(fn, ...): ok, results... (an error goes to the game's handler)
 lib.SafeCall = safecall
 
 local function now()
@@ -88,6 +130,7 @@ local function clockMs()
     return now() * 1000
 end
 
+-- a game function: C_Space.Name first, the old global only as a fallback
 local function gameFn(space, name, legacy)
     local t = _G[space]
     local f = type(t) == "table" and t[name] or nil
@@ -96,6 +139,12 @@ local function gameFn(space, name, legacy)
     return nil
 end
 
+-----------------------------------------------------------------------------
+-- 2. Secret values
+-- A secret value may be handed to the game's own functions (SetText,
+-- SetValue, SetAlphaFromBoolean ...) but never compared, joined or indexed.
+-- The secret test always comes first, even before a test against nil.
+-----------------------------------------------------------------------------
 local function isSecret(v)
     local check = issecretvalue
     if type(check) == "function" then
@@ -112,6 +161,7 @@ local function isSecret(v)
     return false
 end
 
+-- a plain number (numeric text too), nil for a secret, NaN or infinite value
 local function num(v)
     if isSecret(v) then return nil end
     local t = type(v)
@@ -123,6 +173,7 @@ local function num(v)
     return v
 end
 
+-- a plain string ("" stays ""), a number as text, nil for anything else
 local function str(v)
     if isSecret(v) then return nil end
     local t = type(v)
@@ -131,6 +182,7 @@ local function str(v)
     return nil
 end
 
+-- true / false, a number as "not 0", nil for a secret or anything else
 local function bool(v)
     if isSecret(v) then return nil end
     local t = type(v)
@@ -139,6 +191,7 @@ local function bool(v)
     return nil
 end
 
+-- usable as a table key (not nil, not secret, not NaN)
 local function validKey(k)
     if isSecret(k) or k == nil then return false end
     if type(k) == "number" and k ~= k then return false end
@@ -150,6 +203,8 @@ lib.Num = num
 lib.Str = str
 lib.Bool = bool
 
+-- Tri-state facts: true = yes, false = no, nil = unknown. Unknown never
+-- turns into no: "not usable" is drawn only for Tri.IsFalse(usable).
 local Tri = type(lib.Tri) == "table" and lib.Tri or {}
 lib.Tri = Tri
 
@@ -162,7 +217,7 @@ function Tri.Not(v)
     if b == nil then return nil end
     return not b
 end
-
+-- false when one is false, true when all are true, else unknown
 function Tri.And(...)
     local unknown = false
     for i = 1, select("#", ...) do
@@ -173,7 +228,7 @@ function Tri.And(...)
     if unknown then return nil end
     return true
 end
-
+-- true when one is true, false when all are false, else unknown
 function Tri.Or(...)
     local unknown = false
     for i = 1, select("#", ...) do
@@ -184,7 +239,7 @@ function Tri.Or(...)
     if unknown then return nil end
     return false
 end
-
+-- the new answer when it is known, else the last known one
 function Tri.Keep(new, last)
     local b = bool(new)
     if b ~= nil then return b end
@@ -199,6 +254,10 @@ local function plainValue(v)
     return nil
 end
 
+-- Kit.Facts(maxAge): the last known plain value per key. An unknown answer
+-- (nil, secret) keeps the last value; with maxAge (seconds) a value older
+-- than that counts as unknown again.
+--   f:Set(key, v) -> the value kept   f:Get(key) -> value, age   f:Forget(key)   f:Wipe()
 function lib.Facts(maxAge)
     local store = { values = {}, at = {} }
     local limit = num(maxAge)
@@ -232,14 +291,26 @@ function lib.Facts(maxAge)
     return store
 end
 
+-----------------------------------------------------------------------------
+-- 5. Events
+-- Kit.On(target, event, fn): target is your own frame (the event is
+-- registered on it, so the game counts the time to your addon) or any other
+-- value as an owner (served by the kit's frame). fn(target, event, ...).
+-- One handler per target and event; a second call replaces it.
+-- Kit.OnUnit(target, event, units, fn): units = "player" or { "party1", ... }.
+-- Kit.Off(target, event).
+-- Back: true when registered, false when the event is unknown to the client.
+-- Do not hand the kit a frame of the game, and do not SetScript("OnEvent") on
+-- a frame after handing it to the kit.
+-----------------------------------------------------------------------------
 local EV = field(S, "events")
-field(EV, "subs")
-field(EV, "registered")
-field(EV, "unitFrames")
-field(EV, "unitSubs")
-field(EV, "unitMode")
-weakField(EV, "frameHandlers")
-weakField(EV, "hooked")
+field(EV, "subs")            -- event -> { { owner, fn }, ... } (kit frame)
+field(EV, "registered")      -- event -> true (on the kit frame)
+field(EV, "unitFrames")      -- unit -> kit frame of that unit
+field(EV, "unitSubs")        -- unit -> event -> { { owner, fn }, ... }
+field(EV, "unitMode")        -- unit -> event -> "unit" | "filter"
+weakField(EV, "frameHandlers") -- your frame -> event -> { fn, units }
+weakField(EV, "hooked")      -- your frame -> true once the kit's dispatcher is on it
 
 local function isFrameNow(t)
     return type(t.RegisterEvent) == "function" and type(t.UnregisterEvent) == "function"
@@ -251,6 +322,8 @@ local function isFrame(t)
     return ok and r == true
 end
 
+-- the lists are copied on change, so a handler that subscribes or leaves
+-- while an event is handed out does not disturb that event
 local function addSub(map, event, owner, fn)
     local old, list, replaced = map[event], {}, false
     if old then
@@ -271,6 +344,7 @@ local function addSub(map, event, owner, fn)
     map[event] = list
 end
 
+-- true when the owner had one
 local function dropSub(map, event, owner)
     local old = map[event]
     if not old then return false end
@@ -368,6 +442,7 @@ local function validEvent(event)
     return not isSecret(event) and type(event) == "string" and event ~= ""
 end
 
+-- "player" or { "party1", "party2" } -> plain list of unit tokens
 local function unitList(units)
     if isSecret(units) then return nil end
     local list = {}
@@ -394,7 +469,7 @@ local function frameOn(frame, event, fn, units)
             ok = pcall(frame.RegisterUnitEvent, frame, event, units[1], units[2])
         end
         if not ok then
-
+            -- (no unit registration on this client, or more than two units)
             ok = pcall(frame.RegisterEvent, frame, event)
             if ok then
                 filter = {}
@@ -456,7 +531,7 @@ function lib.OnUnit(target, event, units, fn)
     if isFrame(target) then return frameOn(target, event, fn, list) end
     local wanted = {}
     for _, u in ipairs(list) do wanted[u] = true end
-
+    -- the owner's units for this event are the ones of this call
     for unit in pairs(EV.unitSubs) do
         if not wanted[unit] then dropUnitSub(unit, event, target) end
     end
@@ -503,10 +578,19 @@ function lib.Off(target, event)
     return removed
 end
 
+-- the owners the kit itself uses (shared, so a newer copy replaces them)
 local OWNERS = field(S, "owners")
 local OWNER_COMBAT = field(OWNERS, "combat")
 local OWNER_ITEMS = field(OWNERS, "items")
 
+-----------------------------------------------------------------------------
+-- 1. Combat
+-- Kit.AfterCombat(key, fn): out of combat fn runs at once; in combat it waits
+-- for PLAYER_REGEN_ENABLED. One entry per key: a later fn for a waiting key
+-- replaces it and keeps the first place. Entries run in the order they came,
+-- each through xpcall. fn reads the state it needs when it runs.
+-- Back: true = ran now, false = waits, nil = no function.
+-----------------------------------------------------------------------------
 local CQ = field(S, "combat")
 field(CQ, "list")
 field(CQ, "keys")
@@ -561,12 +645,13 @@ function lib.AfterCombat(key, fn)
         end
         return false
     end
-
+    -- out of combat: what waits runs first, in its order, then this
     if CQ.list[1] then drain() end
     if not e then safecall(fn) end
     return true
 end
 
+-- true when an entry was waiting
 function lib.CancelAfterCombat(key)
     if not validKey(key) then return false end
     local e = CQ.keys[key]
@@ -582,6 +667,7 @@ function lib.CancelAfterCombat(key)
     return true
 end
 
+-- the WoW Forever client (interface 16000-16999; the project ID changed between builds)
 function lib.IsForever()
     if S.forever ~= nil then return S.forever end
     local f = GetBuildInfo
@@ -593,6 +679,18 @@ function lib.IsForever()
     return S.forever
 end
 
+-----------------------------------------------------------------------------
+-- 4. Work on the next frame and work spread over frames
+-- One hidden frame runs it; it is shown only while something waits.
+-- Kit.Defer(key, fn): fn runs once on the next frame; a later fn for a
+-- waiting key replaces it.
+-- Kit.Job(key, fn, opts): fn runs as a coroutine, a few milliseconds per
+-- frame. Inside it Kit.Pause() hands the frame back once the time is used
+-- (never call Pause inside pcall). One job per key at a time.
+--   opts.budget (ms, default 3), opts.combatBudget (ms, default 1),
+--   opts.done(ok, resultOrError) when it ends.
+-- Back: true = queued, nil = no function or a job of that key runs already.
+-----------------------------------------------------------------------------
 local SC = field(S, "sched")
 field(SC, "dlist")
 field(SC, "dkeys")
@@ -624,7 +722,7 @@ local function wake()
         pcall(f.Show, f)
         return
     end
-
+    -- (no frame to run on: the game's timer, else at once)
     local after = C_Timer and C_Timer.After
     if type(after) ~= "function" or not pcall(after, 0, driverTick) then driverTick() end
 end
@@ -657,6 +755,7 @@ local function budgetOf(job, combat)
     return job.budget or BUDGET
 end
 
+-- a field of a table handed in (its metatable may raise)
 local function readOpt(t, name)
     local ok, v = pcall(function() return t[name] end)
     if ok then return v end
@@ -679,7 +778,7 @@ function lib.Job(key, fn, opts)
         combatBudget = opts and budget(readOpt(opts, "combatBudget")) or nil,
         done = type(done) == "function" and done or nil,
     }
-
+    -- Interactive work should not wait behind a full catalog rebuild.
     job.interactive = opts and readOpt(opts, "interactive") == true
     if job.interactive and not SC.running then
         local i = 1
@@ -697,6 +796,7 @@ function lib.JobBusy(key)
     return validKey(key) and SC.jobKeys[key] ~= nil or false
 end
 
+-- the job stops (its done is not called); true when one was there
 function lib.CancelJob(key)
     if not validKey(key) then return false end
     local job = SC.jobKeys[key]
@@ -714,6 +814,7 @@ function lib.CancelJob(key)
     return true
 end
 
+-- inside a job: yields once this frame's time is used; true when it yielded
 function lib.Pause()
     local cur = SC.running
     if not cur or co_running() ~= cur then return false end
@@ -778,18 +879,35 @@ lib._Tick = function()
     end
 end
 
+-----------------------------------------------------------------------------
+-- 3. Item data
+-- Kit.Items.Get(itemID) -> info, state
+--   state "ok": the name is known; "loading": the game was asked and has not
+--   answered (a slow answer stays "loading"); "missing": only when the game
+--   says so (DoesItemExistByID false, or a load answer with success false).
+--   info (read only, the same table every time, filled in as data comes):
+--   id, name, link, quality, icon, classID, subClassID, equipLoc, stackCount,
+--   sellPrice, bindType, itemLevel. A value once seen is kept: the client
+--   forgets item data now and then, the info does not.
+-- Kit.Items.Request(itemID): asks the game, at most once per 5 s per item.
+-- Kit.Items.OnReady(itemID, owner, fn): fn(owner, itemID, info, state) once,
+--   on the frame after the item leaves "loading" (next frame when it already
+--   has). Kept weakly by owner: use the owner argument, do not capture the
+--   owner in fn, or it is never let go.
+-- The load events are listened to only while an answer is awaited.
+-----------------------------------------------------------------------------
 local Items = type(lib.Items) == "table" and lib.Items or {}
 lib.Items = Items
 
 local IT = field(S, "items")
-field(IT, "seen")
-field(IT, "full")
-field(IT, "inst")
-field(IT, "missing")
-field(IT, "asked")
-field(IT, "pending")
-field(IT, "waiters")
-field(IT, "ready")
+field(IT, "seen")     -- id -> info
+field(IT, "full")     -- id -> true once the game's whole answer was read
+field(IT, "inst")     -- id -> true once the always-known part was read
+field(IT, "missing")  -- id -> true on the game's word
+field(IT, "asked")    -- id -> time of the last request
+field(IT, "pending")  -- id -> time of the first request not answered yet
+field(IT, "waiters")  -- id -> owner -> fn (weak by owner)
+field(IT, "ready")    -- id -> true: its callbacks run on the next frame
 
 local GIVE_UP = 60
 local FLUSH_KEY = "BayzUIKit.items"
@@ -803,7 +921,7 @@ local function itemID(v)
     return v
 end
 
-local function plainText(v)
+local function plainText(v)            -- a string, "" included
     if isSecret(v) or type(v) ~= "string" then return nil end
     return v
 end
@@ -866,7 +984,7 @@ local function readItem(id)
         end
     end
     if not hit then return info end
-
+    -- the parts the client may know one by one
     if not info.name then
         local g = gameFn("C_Item", "GetItemNameByID")
         local ok, name = false, nil
@@ -922,7 +1040,7 @@ local function listen()
         lib.Off(OWNER_ITEMS, "ITEM_DATA_LOAD_RESULT")
         lib.Off(OWNER_ITEMS, "GET_ITEM_INFO_RECEIVED")
     end
-
+    -- One expiry timer. It never invokes an item API.
     if want and not IT.timer then
         local after = C_Timer and C_Timer.After
         if type(after) == "function" then
@@ -939,7 +1057,7 @@ local function settle(id)
         IT.ready[id] = true
         lib.Defer(FLUSH_KEY, flushReady)
     elseif w then
-        IT.waiters[id] = nil
+        IT.waiters[id] = nil   -- (every owner was let go)
     end
     listen()
 end
@@ -950,7 +1068,7 @@ function Items.Get(itemID_)
     local info = readItem(id)
     if info.name then
         IT.missing[id] = nil
-
+        -- (answered without an event, or after it was let go: the waiting callbacks run)
         if IT.pending[id] or IT.waiters[id] then settle(id) end
         return info, "ok"
     end
@@ -968,6 +1086,7 @@ function Items.Get(itemID_)
     return info, "loading"
 end
 
+-- Kept for callers that observe an item. There is no server request.
 function Items.Request(itemID_)
     local id = itemID(itemID_)
     if id and not IT.full[id] and not IT.pending[id] and not IT.missing[id] then
@@ -994,6 +1113,7 @@ function Items.OnReady(itemID_, owner, fn)
     return state
 end
 
+-- drops what is kept of an item (for code that walks very many items)
 function Items.Forget(itemID_)
     local id = itemID(itemID_)
     if not id then return false end
@@ -1025,7 +1145,7 @@ lib._ItemEvent = function(_, rawID, success)
         IT.missing[id] = nil
         settle(id)
     end
-
+    -- An unsolicited event may arrive before the name is available.
 end
 
 lib._ItemsRetry = function()
@@ -1057,6 +1177,17 @@ lib._ItemsFlush = function()
     end
 end
 
+-----------------------------------------------------------------------------
+-- 6. Developer API (read by the developer check addon)
+-- Kit.Dev.Register(addonName, provider): provider = { api = n, Name = fn ... }
+--   is published as _G.BayzUI_DevAPI.addons[addonName]. Every call goes
+--   through the kit: the answer is a plain copy (secret values become the
+--   text "secret", frames and functions are left out) and an error goes to
+--   the game's handler instead of the caller.
+-- Kit.Dev.Note(addonName, kind, key, msg, extra): a record for the check
+--   addon when it is loaded (false when nobody listens).
+-- Kit.Dev.Plain(v): the plain copy used for the answers.
+-----------------------------------------------------------------------------
 local Dev = type(lib.Dev) == "table" and lib.Dev or {}
 lib.Dev = Dev
 
@@ -1147,9 +1278,22 @@ function Dev.Note(addonName, kind, key, msg, extra)
         type(x) == "table" and x or nil) and true or false
 end
 
+-----------------------------------------------------------------------------
+-- 7. Game settings (CVars)
+-- Kit.CVar.Set(store, name, value): store is a table of the addon's saved
+--   data kept for this (e.g. db.cvars). It records the value before the
+--   change and ours; a later Set keeps the first original unless the player
+--   changed the setting in between.
+-- Kit.CVar.Restore(store, name): gives the original back, only while the
+--   setting still has our value (a value the player chose stays).
+-- Kit.CVar.RestoreAll(store): every record of the store.
+-- In combat both wait for its end (one entry per store and name, the last
+-- call wins). Back: true when done now, else false and why ("combat",
+-- "unknown", "changed", "failed", "none", "store", "name", "value").
+-----------------------------------------------------------------------------
 local CVar = type(lib.CVar) == "table" and lib.CVar or {}
 lib.CVar = CVar
-weakField(S, "cvarKeys")
+weakField(S, "cvarKeys")   -- store -> name -> queue key
 
 local function validName(name)
     return not isSecret(name) and type(name) == "string" and name ~= ""
@@ -1209,10 +1353,10 @@ function CVar.Set(store, name, value)
     local old = readOpt(store, name)
     local orig = type(old) == "table" and str(readOpt(old, "orig")) or nil
     local ours = type(old) == "table" and str(readOpt(old, "ours")) or nil
-
+    -- no record yet, or the player changed it after us: the value now is the one to give back
     if ours == nil or ours ~= cur or orig == nil then orig = cur end
     if cur ~= want and not cvarSet(name, want) then return false, "failed" end
-
+    -- (the client may write the value its own way: "0.50" -> "0.5")
     writeOpt(store, name, { orig = orig, ours = cvarGet(name) or want })
     return true
 end
@@ -1241,6 +1385,7 @@ function CVar.Restore(store, name)
     return true
 end
 
+-- the number of settings given back
 function CVar.RestoreAll(store)
     if not validStore(store) then return 0 end
     local names = {}
@@ -1256,6 +1401,15 @@ function CVar.RestoreAll(store)
     return n
 end
 
+-----------------------------------------------------------------------------
+-- 8. Saved data steps
+-- Kit.Migrate(db, steps [, markKey]): steps = { [1] = fn(db), [2] = ... }.
+-- Each step runs once, in number order; it is marked in db[markKey]
+-- (default "kitSteps") only when it ran without an error and did not return
+-- false. The first failed step stops the run (later steps may need it); it
+-- is tried again next time. Back: true when all are done, else false and the
+-- number of the failed step.
+-----------------------------------------------------------------------------
 function lib.Migrate(db, steps, markKey)
     if not validStore(db) or not validStore(steps) then return false, nil end
     if not validName(markKey) then markKey = "kitSteps" end
@@ -1280,6 +1434,12 @@ function lib.Migrate(db, steps, markKey)
     return true, nil
 end
 
+-----------------------------------------------------------------------------
+-- 9. Text
+-- Kit.Cut(text, maxBytes [, suffix]): at most maxBytes bytes, cut before a
+-- whole character (UTF-8); with suffix ("...") the suffix is added when the
+-- text was cut, inside maxBytes. Colour codes are not looked at.
+-----------------------------------------------------------------------------
 function lib.Cut(text, maxBytes, suffix)
     if isSecret(text) or type(text) ~= "string" then return nil end
     local limit = num(maxBytes)
@@ -1295,13 +1455,16 @@ function lib.Cut(text, maxBytes, suffix)
     local cut, back = limit, 0
     while cut > 0 and back < 4 do
         local b = text:byte(cut + 1)
-        if not b or b < 0x80 or b >= 0xC0 then break end
+        if not b or b < 0x80 or b >= 0xC0 then break end   -- not inside a character
         cut, back = cut - 1, back + 1
     end
-    if back >= 4 then cut = limit end
+    if back >= 4 then cut = limit end   -- (broken text: no character start nearby)
     return text:sub(1, cut) .. tail
 end
 
+-----------------------------------------------------------------------------
+-- What the kit holds now (plain values, for the developer check)
+-----------------------------------------------------------------------------
 function lib.Stats()
     local function count(t)
         local n = 0
@@ -1319,5 +1482,6 @@ function lib.Stats()
     }
 end
 
+-- frames made by an older copy run this copy's code from now on
 if SC.driver then pcall(SC.driver.SetScript, SC.driver, "OnUpdate", driverTick) end
 if EV.frame then pcall(EV.frame.SetScript, EV.frame, "OnEvent", sharedEvent) end

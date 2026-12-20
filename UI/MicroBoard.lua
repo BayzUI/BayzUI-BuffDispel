@@ -32,6 +32,7 @@ local hoverUI = false
 local draggingTitle = false
 local draggingSection = nil
 local hoverExit = 0
+TacticalUnitBoard.pendingStopMove = false
 
 local TITLE_HOVER_DELAY = 0
 local titleHoverSince = nil
@@ -404,20 +405,46 @@ local function newContainer(cell)
     return ac
 end
 
+local function styleAuraFont(fs, template, targetSize)
+    if not fs then return end
+    local look = rawget(_G, "BayzUILook")
+    if type(look) == "table" and type(look.Text) == "function" then
+        if pcall(look.Text, fs, "outline", { height = targetSize }) then return end
+    end
+    local fontObj = _G[template]
+    if fontObj and fs.SetFontObject then pcall(fs.SetFontObject, fs, fontObj) end
+    local path, rawSize, flags = fs:GetFont()
+    path = path or _G.STANDARD_TEXT_FONT
+    if path then
+        local outFlags
+        if type(flags) == "string" and flags ~= "" then
+            outFlags = flags:find("OUTLINE", 1, true) and flags or (flags .. ",OUTLINE")
+        else
+            outFlags = "OUTLINE"
+        end
+        if fs.SetTextScale and rawSize and rawSize > 0 then
+            pcall(fs.SetFont, fs, path, rawSize, outFlags)
+            fs:SetTextScale(targetSize / rawSize)
+        else
+            pcall(fs.SetFont, fs, path, targetSize, outFlags)
+        end
+    end
+end
+
 local function auraTexts(cell, ab, badge, level)
     local classBar = ab:CreateTexture(nil, "OVERLAY")
     classBar:SetPoint("TOPLEFT", ab, "TOPLEFT", 2, -2)
     classBar:SetPoint("TOPRIGHT", ab, "TOPRIGHT", -2, -2)
     classBar:SetHeight(3)
-    local nameText = ab:CreateFontString(nil, "OVERLAY")
-    nameText:SetFont(STANDARD_TEXT_FONT, 9, "OUTLINE")
+    local nameText = ab:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    styleAuraFont(nameText, "GameFontHighlightSmall", 9)
     nameText:SetPoint("TOPLEFT", ab, "TOPLEFT", 1, -5)
     nameText:SetPoint("TOPRIGHT", ab, "TOPRIGHT", -1, -5)
     nameText:SetJustifyH("CENTER")
     nameText:SetWordWrap(false)
     nameText:SetTextColor(unpack(STYLE.textMain))
-    local badgeText = ab:CreateFontString(nil, "OVERLAY")
-    badgeText:SetFont(STANDARD_TEXT_FONT, 8, "OUTLINE")
+    local badgeText = ab:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    styleAuraFont(badgeText, "GameFontNormalSmall", 8)
     badgeText:SetPoint("BOTTOMLEFT", ab, "BOTTOMLEFT", 1, 2)
     badgeText:SetPoint("BOTTOMRIGHT", ab, "BOTTOMRIGHT", -1, 2)
     badgeText:SetJustifyH("CENTER")
@@ -573,7 +600,8 @@ function TacticalUnitBoard.EnsureAuraDisplay(cell)
         local ac = cell.auraContainer
         if ac then
             local filters = cleanseFilters()
-            local sig = ""
+            local ncGen = (ns.Auras and ns.Auras.NeverCleanseGen and ns.Auras.NeverCleanseGen()) or 0
+            local sig = tostring(ncGen) .. ":"
             for _, t in ipairs(CLEANSE_SLOT_TYPES) do sig = sig .. t .. ((ns.Book.model.dispelTypes or {})[t] and "1" or "0") end
             if cell._ezFilterSig ~= sig and ac.SetAuraSlotCandidateFilters then
                 for _, t in ipairs(CLEANSE_SLOT_TYPES) do
@@ -603,6 +631,19 @@ function TacticalUnitBoard.EnsureAuraDisplay(cell)
     end
     for _, ac in pairs(cell.overlays) do
         if ac then containerUnit(cell, ac, unit) end
+    end
+end
+
+function TacticalUnitBoard.RefreshAuraDisplays()
+    if not ns.Protectable() then
+        Kit.AfterCombat("BayzUI-BuffDispel.auraFilters", TacticalUnitBoard.RefreshAuraDisplays)
+        return
+    end
+    if not (ns.Cells and ns.Cells.list) then return end
+    for _, cell in ipairs(ns.Cells.list) do
+        if cell.bzRole == "CLEANSE" then
+            TacticalUnitBoard.EnsureAuraDisplay(cell)
+        end
     end
 end
 
@@ -1036,6 +1077,10 @@ end
 
 function TacticalUnitBoard.RefreshTooltip(cell)
     if cell and cell._isHovered and GameTooltip and GameTooltip:IsOwned(cell) then
+        if cell.IsVisible and not cell:IsVisible() then
+            TacticalUnitBoard.CellLeave(cell)
+            return
+        end
         TacticalUnitBoard.presentCellTooltip(cell, false)
     end
 end
@@ -1050,24 +1095,62 @@ function TacticalUnitBoard.CellEnter(cell)
 end
 
 function TacticalUnitBoard.CellLeave(cell)
+    if not cell then return end
     cell._isHovered = false
     if cell.glow then cell.glow:Hide() end
     cell._lastTipSig = nil
     if GameTooltip and GameTooltip:IsOwned(cell) then GameTooltip:Hide() end
 end
 
-function TacticalUnitBoard.AfterClick(cell)
-    local function again()
-        local unit = ns.Cells.Unit(cell)
-        if unit and ns.Engine then ns.Engine.Rescan(unit, true) end
-        TacticalUnitBoard.RefreshCell(cell)
-        if cell._isHovered then TacticalUnitBoard.presentCellTooltip(cell, true) end
+local afterClickQueue1, afterClickQueue2 = {}, {}
+local afterClickScheduled1, afterClickScheduled2 = false, false
+
+local function runAfterClickCell(cell)
+    local unit = ns.Cells.Unit(cell)
+    if unit and ns.Engine and not (Kit.InCombat() and ns.Auras and ns.Auras.Restricted()) then
+        ns.Engine.Rescan(unit, true)
     end
-    if C_Timer and C_Timer.After then
-        C_Timer.After(0.05, again)
-        C_Timer.After(0.25, again)
-    else
-        again()
+    TacticalUnitBoard.RefreshCell(cell)
+    if cell._isHovered then
+        if cell.IsVisible and not cell:IsVisible() then
+            TacticalUnitBoard.CellLeave(cell)
+        else
+            TacticalUnitBoard.presentCellTooltip(cell, true)
+        end
+    end
+end
+
+local function flushAfterClick1()
+    afterClickScheduled1 = false
+    local batch = afterClickQueue1
+    afterClickQueue1 = {}
+    for cell in pairs(batch) do runAfterClickCell(cell) end
+end
+
+local function flushAfterClick2()
+    afterClickScheduled2 = false
+    local batch = afterClickQueue2
+    afterClickQueue2 = {}
+    for cell in pairs(batch) do runAfterClickCell(cell) end
+end
+
+function TacticalUnitBoard.AfterClick(cell)
+    if not cell then return end
+    if not (C_Timer and C_Timer.After) then
+        runAfterClickCell(cell)
+        return
+    end
+    afterClickQueue1[cell] = true
+    if not afterClickScheduled1 then
+        afterClickScheduled1 = true
+        C_Timer.After(Kit.InCombat() and 0.1 or 0.05, flushAfterClick1)
+    end
+    if not Kit.InCombat() then
+        afterClickQueue2[cell] = true
+        if not afterClickScheduled2 then
+            afterClickScheduled2 = true
+            C_Timer.After(0.25, flushAfterClick2)
+        end
     end
 end
 
@@ -1075,7 +1158,25 @@ function TacticalUnitBoard.persistBoardPosition(frame)
     local db = ns.DB()
     if not db or not frame then return end
     local point, _, relPoint, x, y = frame:GetPoint(1)
-    db.boardPoint = { point or "TOPLEFT", relPoint or "BOTTOMLEFT", math.floor((x or 0) + 0.5), math.floor((y or 0) + 0.5) }
+    local nx, ny = Kit.Num(x), Kit.Num(y)
+    if nx and ny then
+        db.boardPoint = { Kit.Str(point) or "TOPLEFT", Kit.Str(relPoint) or "BOTTOMLEFT", math.floor(nx + 0.5), math.floor(ny + 0.5) }
+    end
+end
+
+local function applyOutline(fs)
+    if not fs then return end
+    local look = rawget(_G, "BayzUILook")
+    if type(look) == "table" and type(look.Text) == "function" then
+        pcall(look.Text, fs, "outline")
+        fs.__bzOutlined = true
+        return
+    end
+    if fs.GetFont and fs.SetFont then
+        local path, height = fs:GetFont()
+        if path and height then pcall(fs.SetFont, fs, path, height, "OUTLINE") end
+    end
+    if fs.SetShadowOffset then fs:SetShadowOffset(0, 0) end
 end
 
 local dragBadge
@@ -1085,12 +1186,32 @@ local function prepareDragBadge()
     dragBadge:SetSize(140, 22)
     dragBadge:SetFrameStrata("TOOLTIP")
     dragBadge:Hide()
-    ns.UIKit:ApplyBackdrop(dragBadge)
-    dragBadge:SetBackdropColor(0.11, 0.20, 0.22, 0.96)
-    dragBadge:SetBackdropBorderColor(ACCENT_R, ACCENT_G, ACCENT_B, 1)
+    local look = rawget(_G, "BayzUILook")
+    if type(look) == "table" and type(look.Panel) == "function" then
+        dragBadge.panel = look.Panel(dragBadge, "card")
+    else
+        ns.UIKit:ApplyBackdrop(dragBadge)
+        dragBadge:SetBackdropColor(0.11, 0.20, 0.22, 0.96)
+        dragBadge:SetBackdropBorderColor(ACCENT_R, ACCENT_G, ACCENT_B, 1)
+    end
+    if type(look) == "table" and type(look.WindowRim) == "function" then
+        dragBadge.rim = look.WindowRim(dragBadge, { ACCENT_R, ACCENT_G, ACCENT_B })
+    end
     dragBadge.text = dragBadge:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     dragBadge.text:SetPoint("CENTER")
+    applyOutline(dragBadge.text)
     return dragBadge
+end
+
+local function cancelSectionDrag(board)
+    local key = draggingSection
+    if not key then return end
+    draggingSection = nil
+    if dragBadge then dragBadge:Hide() end
+    local bar = board and board.sectionBars and board.sectionBars[key]
+    if bar and bar.bg then
+        bar.bg:SetColorTexture(0.114, 0.157, 0.192, 0.92)
+    end
 end
 
 local function buildSectionBar(board, key)
@@ -1112,10 +1233,12 @@ local function buildSectionBar(board, key)
     bar.label:SetPoint("LEFT", 12, 0)
     bar.label:SetJustifyH("LEFT")
     bar.label:SetTextColor(0.929, 0.957, 0.969)
+    applyOutline(bar.label)
     bar.grip = bar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     bar.grip:SetPoint("RIGHT", -8, 0)
     bar.grip:SetText("↕")
     bar.grip:SetTextColor(ACCENT_R, ACCENT_G, ACCENT_B, 0.85)
+    applyOutline(bar.grip)
     bar.accent = bar:CreateTexture(nil, "ARTWORK")
     bar.accent:SetColorTexture(ACCENT_R, ACCENT_G, ACCENT_B, 0.95)
     bar.accent:SetPoint("TOPLEFT")
@@ -1173,7 +1296,22 @@ local function toolbarButton(parent, name, iconName, offset, tipKey, onClick)
     ns.UIKit:ApplyBackdrop(b)
     b:SetBackdropColor(0.114, 0.157, 0.192, 0.94)
     b:SetBackdropBorderColor(0.204, 0.298, 0.357, 0.95)
-    if iconName then
+    if iconName == "check" then
+        local look = rawget(_G, "BayzUILook")
+        local checkTex = (type(look) == "table" and type(look.ControlTexture) == "function")
+            and look.ControlTexture("check") or nil
+        if checkTex then
+            b.icon = b:CreateTexture(nil, "ARTWORK")
+            b.icon:SetPoint("TOPLEFT", 3, -3)
+            b.icon:SetPoint("BOTTOMRIGHT", -3, 3)
+            b.icon:SetTexture(checkTex)
+        else
+            b.glyph = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+            b.glyph:SetPoint("CENTER", 0, 0)
+            b.glyph:SetText("OK")
+            b.glyph:SetTextColor(ACCENT_R, ACCENT_G, ACCENT_B)
+        end
+    elseif iconName then
         b.icon = b:CreateTexture(nil, "ARTWORK")
         b.icon:SetPoint("TOPLEFT", 3, -3)
         b.icon:SetPoint("BOTTOMRIGHT", -3, 3)
@@ -1181,11 +1319,27 @@ local function toolbarButton(parent, name, iconName, offset, tipKey, onClick)
     else
         b.glyph = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
         b.glyph:SetPoint("CENTER", 0, 0)
-        b.glyph:SetText("✓")
+        b.glyph:SetText("OK")
         b.glyph:SetTextColor(ACCENT_R, ACCENT_G, ACCENT_B)
     end
     b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    local function setPressed(self, down)
+        if self.icon then
+            self.icon:ClearAllPoints()
+            if down then
+                self.icon:SetPoint("TOPLEFT", 4, -4)
+                self.icon:SetPoint("BOTTOMRIGHT", -2, 2)
+            else
+                self.icon:SetPoint("TOPLEFT", 3, -3)
+                self.icon:SetPoint("BOTTOMRIGHT", -3, 3)
+            end
+        elseif self.glyph then
+            self.glyph:ClearAllPoints()
+            self.glyph:SetPoint("CENTER", down and 1 or 0, down and -1 or 0)
+        end
+    end
     b:SetScript("OnEnter", function(self)
+        self.hovered = true
         self:SetBackdropColor(0.16, 0.24, 0.26, 0.98)
         self:SetBackdropBorderColor(ACCENT_R, ACCENT_G, ACCENT_B, 1)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
@@ -1194,9 +1348,23 @@ local function toolbarButton(parent, name, iconName, offset, tipKey, onClick)
         GameTooltip:Show()
     end)
     b:SetScript("OnLeave", function(self)
+        self.hovered = false
+        setPressed(self, false)
         self:SetBackdropColor(0.114, 0.157, 0.192, 0.94)
         self:SetBackdropBorderColor(0.204, 0.298, 0.357, 0.95)
         GameTooltip:Hide()
+    end)
+    b:SetScript("OnMouseDown", function(self)
+        setPressed(self, true)
+        self:SetBackdropColor(0.075, 0.105, 0.135, 0.98)
+    end)
+    b:SetScript("OnMouseUp", function(self)
+        setPressed(self, false)
+        if self.hovered then
+            self:SetBackdropColor(0.16, 0.24, 0.26, 0.98)
+        else
+            self:SetBackdropColor(0.114, 0.157, 0.192, 0.94)
+        end
     end)
     b:SetScript("OnClick", onClick)
     b:Hide()
@@ -1244,14 +1412,13 @@ function TacticalUnitBoard.Build()
     title:SetPoint("LEFT", titleStrip, "LEFT", 10, 0)
     title:SetTextColor(ACCENT_R, ACCENT_G, ACCENT_B)
     title:SetText(ns:L("BOARD_TITLE"))
+    applyOutline(title)
     board.title = title
 
     local function toggleFoldAll()
         local db = ns.DB()
         if not db or Kit.InCombat() then return end
-        db.collapsedGroups = type(db.collapsedGroups) == "table" and db.collapsedGroups or {}
-        local all = db.collapsedGroups.buff and db.collapsedGroups.cleanse
-        db.collapsedGroups.buff, db.collapsedGroups.cleanse = not all, not all
+        db.barCollapsed = not db.barCollapsed
         TacticalUnitBoard.Layout()
         if ns.RefreshSettingsTexts then ns:RefreshSettingsTexts() end
     end
@@ -1270,6 +1437,7 @@ function TacticalUnitBoard.Build()
         if Kit.InCombat() then return end
         local db = ns.DB()
         if not Kit.Bool(ns.Ask(IsControlKeyDown)) and db and db.lockBoard then return end
+        TacticalUnitBoard.pendingStopMove = false
         self.justDragged = true
         draggingTitle = true
         board:StartMoving()
@@ -1278,7 +1446,13 @@ function TacticalUnitBoard.Build()
     titleHover:SetScript("OnDragStop", function()
         if not draggingTitle then return end
         draggingTitle = false
-        board:StopMovingOrSizing()
+        if not Kit.InCombat() then
+            TacticalUnitBoard.pendingStopMove = false
+            board:StopMovingOrSizing()
+        else
+            TacticalUnitBoard.pendingStopMove = true
+            Kit.AfterCombat("BayzUI-BuffDispel.stopMove", TacticalUnitBoard.AfterCombat)
+        end
         TacticalUnitBoard.persistBoardPosition(board)
     end)
     titleHover:SetScript("OnClick", function(self, button)
@@ -1310,7 +1484,7 @@ function TacticalUnitBoard.Build()
     end)
     board.titleHover = titleHover
 
-    board.checkBtn = toolbarButton(titleBar, "BzBDCheckButton", nil, -81, "CHECK_TIP", function()
+    board.checkBtn = toolbarButton(titleBar, "BzBDCheckButton", "check", -81, "CHECK_TIP", function()
         if ns.Planner and ns.Planner.RunGroupCheck then
             ns.Planner.RunGroupCheck(Kit.Bool(ns.Ask(IsShiftKeyDown)) == true)
         end
@@ -1366,6 +1540,7 @@ function TacticalUnitBoard.Build()
     grip:SetScript("OnDragStart", function(self)
         local db = ns.DB()
         if not db or db.lockBoard or Kit.InCombat() then return end
+        TacticalUnitBoard.pendingStopMove = false
         if ns.GamePad and ns.GamePad.AnchorTopLeft then
             local gx, gy = ns.GamePad.AnchorTopLeft(board)
             if gx and gy then db.boardPoint = { "TOPLEFT", "BOTTOMLEFT", gx, gy } end
@@ -1374,7 +1549,14 @@ function TacticalUnitBoard.Build()
         self.startW = board:GetWidth()
         self.sizing = true
         self:SetScript("OnUpdate", function(g)
-            if not g.sizing or Kit.InCombat() then g:SetScript("OnUpdate", nil); return end
+            if not g.sizing then g:SetScript("OnUpdate", nil); return end
+            if Kit.InCombat() then
+                g.sizing = false
+                g:SetScript("OnUpdate", nil)
+                TacticalUnitBoard.pendingStopMove = true
+                Kit.AfterCombat("BayzUI-BuffDispel.stopMove", TacticalUnitBoard.AfterCombat)
+                return
+            end
             applyBoardResize(g, false)
         end)
         TacticalUnitBoard.Wake()
@@ -1383,8 +1565,14 @@ function TacticalUnitBoard.Build()
         if not self.sizing then return end
         self.sizing = false
         self:SetScript("OnUpdate", nil)
+        if Kit.InCombat() then
+            TacticalUnitBoard.pendingStopMove = true
+            Kit.AfterCombat("BayzUI-BuffDispel.stopMove", TacticalUnitBoard.AfterCombat)
+            return
+        end
         applyBoardResize(self, true)
     end)
+    grip:HookScript("OnEnter", function() TacticalUnitBoard.Wake() end)
     grip:Hide()
     board.resizeGrip = grip
 
@@ -1400,7 +1588,11 @@ end
 function TacticalUnitBoard.PlaceBoard()
     local board = TacticalUnitBoard.frame
     local db = ns.DB()
-    if not board or not ns.Protectable() then return end
+    if not board then return end
+    if not ns.Protectable() then
+        Kit.AfterCombat("BayzUI-BuffDispel.place", TacticalUnitBoard.PlaceBoard)
+        return
+    end
     board:ClearAllPoints()
     local p = db and db.boardPoint
     if type(p) == "table" and p[1] then
@@ -1447,15 +1639,15 @@ function TacticalUnitBoard.LayoutNow()
     if not board or not db or not ns.Protectable() then return end
     local width = boardWidth()
     local growUp = db.growUp and true or false
+    local barCollapsed = db.barCollapsed == true
     local collapsed = type(db.collapsedGroups) == "table" and db.collapsedGroups or {}
     local elements = {}
     local loose = {}
-    local faded = board.bzFaded and true or false
     TacticalUnitBoard.prepareSectionOrder()
     for _, key in ipairs(sectionOrder) do
         local section = ns.Cells.sections[key]
         local bar = board.sectionBars[key]
-        local wanted = section and TacticalUnitBoard.SectionWanted(key)
+        local wanted = (not barCollapsed) and section and TacticalUnitBoard.SectionWanted(key)
         local open = wanted and not collapsed[key]
         setShown(bar, wanted)
         setShown(bar.spacer, wanted)
@@ -1466,13 +1658,13 @@ function TacticalUnitBoard.LayoutNow()
         for _, h in ipairs(section and section.headers or {}) do
             local inBoard = open
 
-            setShown(h, inBoard and not faded)
+            setShown(h, inBoard)
             if inBoard then elements[#elements + 1] = { h, (h.bzGroup == 1) and 5 or 0 } end
         end
         local t = section and section.target
         if t then
             local mode = ns.Cells.TargetMode()
-            ns.Cells.ConfigureTarget(section, not open or faded)
+            ns.Cells.ConfigureTarget(section, not open)
             if open and mode == "keep" then
                 elements[#elements + 1] = { t, 0 }
             elseif open and mode == "loose" then
@@ -1496,11 +1688,19 @@ function TacticalUnitBoard.LayoutNow()
     end
     board.bzGrowUp = growUp
     board:SetWidth(width)
-    board:SetHeight(growUp and FOOT_H or TITLE_H)
+    board:SetHeight((growUp and not barCollapsed) and FOOT_H or TITLE_H)
+    if board.title then
+        board.title:SetText((barCollapsed and ">  " or "") .. ns:L("BOARD_TITLE"))
+    end
     titleBar:ClearAllPoints()
     bg:ClearAllPoints()
     for _, e in ipairs(elements) do e[1]:ClearAllPoints() end
-    if growUp then
+    if barCollapsed then
+        titleBar:SetPoint("TOPLEFT", board, "TOPLEFT")
+        titleBar:SetPoint("TOPRIGHT", board, "TOPRIGHT")
+        bg:SetPoint("TOPLEFT", titleBar, "TOPLEFT")
+        bg:SetPoint("BOTTOMRIGHT", titleBar, "BOTTOMRIGHT")
+    elseif growUp then
 
         local below = nil
         for i = #elements, 1, -1 do
@@ -1616,7 +1816,7 @@ function TacticalUnitBoard.ShowHoverUI(show)
     setShown(board.foldBtn, show)
     setShown(board.gearBtn, show)
     setShown(board.lockBtn, show)
-    setShown(board.resizeGrip, not locked)
+    setShown(board.resizeGrip, (not locked) and (not db.barCollapsed))
     if board.titleHover and board.titleHover.SetBackdropBorderColor then
         board.titleHover:SetBackdropBorderColor(ACCENT_R, ACCENT_G, ACCENT_B, 0)
     end
@@ -1667,31 +1867,35 @@ local function tick(_, elapsed)
             if hoverExit >= 0.15 then TacticalUnitBoard.ShowHoverUI(false) end
         end
     end
-    if draggingSection and not Kit.InCombat() then
-        busy = true
-        local x, y = GetCursorPosition()
-        local scale = board:GetEffectiveScale() or 1
-        local cy = y / scale
-        if dragBadge and dragBadge:IsShown() then
-            local s = dragBadge:GetEffectiveScale() or 1
-            dragBadge:ClearAllPoints()
-            dragBadge:SetPoint("CENTER", UIParent, "BOTTOMLEFT", x / s, y / s + 16)
-        end
-        TacticalUnitBoard.prepareSectionOrder()
-        for index, key in ipairs(sectionOrder) do
-            local bar = board.sectionBars[key]
-            if bar and bar:IsShown() and key ~= draggingSection then
-                local top, bottom = bar:GetTop(), bar:GetBottom()
-                if top and bottom and cy <= top + 6 and cy >= bottom - 6 then
-                    local from
-                    for i, k in ipairs(sectionOrder) do if k == draggingSection then from = i break end end
-                    if from and from ~= index then
-                        table.remove(sectionOrder, from)
-                        table.insert(sectionOrder, index, draggingSection)
-                        db.sectionOrder = sectionOrder
-                        TacticalUnitBoard.LayoutNow()
+    if draggingSection then
+        if Kit.InCombat() then
+            cancelSectionDrag(board)
+        else
+            busy = true
+            local x, y = GetCursorPosition()
+            local scale = board:GetEffectiveScale() or 1
+            local cy = y / scale
+            if dragBadge and dragBadge:IsShown() then
+                local s = dragBadge:GetEffectiveScale() or 1
+                dragBadge:ClearAllPoints()
+                dragBadge:SetPoint("CENTER", UIParent, "BOTTOMLEFT", x / s, y / s + 16)
+            end
+            TacticalUnitBoard.prepareSectionOrder()
+            for index, key in ipairs(sectionOrder) do
+                local bar = board.sectionBars[key]
+                if bar and bar:IsShown() and key ~= draggingSection then
+                    local top, bottom = bar:GetTop(), bar:GetBottom()
+                    if top and bottom and cy <= top + 6 and cy >= bottom - 6 then
+                        local from
+                        for i, k in ipairs(sectionOrder) do if k == draggingSection then from = i break end end
+                        if from and from ~= index then
+                            table.remove(sectionOrder, from)
+                            table.insert(sectionOrder, index, draggingSection)
+                            db.sectionOrder = sectionOrder
+                            TacticalUnitBoard.LayoutNow()
+                        end
+                        break
                     end
-                    break
                 end
             end
         end
@@ -1702,7 +1906,7 @@ local function tick(_, elapsed)
         or (ns.settingsFrame and ns.settingsFrame:IsShown()))
     if fadeOut then target = 0 end
     if db.fade and over then busy = true end
-    if board.bzFaded and not fadeOut then TacticalUnitBoard.SetFaded(false) end
+    if board.bzFaded and not fadeOut then TacticalUnitBoard.SetFaded(false, Kit.InCombat()) end
     local alpha = board:GetAlpha() or 1
     if math.abs(alpha - target) > 0.005 then
         busy = true
@@ -1719,37 +1923,25 @@ function TacticalUnitBoard.UpdateMouse()
     local board = TacticalUnitBoard.frame
     local db = ns.DB()
     if not board or not db then return end
-    local faded = board.bzFaded and true or false
-    if board.titleHover then board.titleHover:EnableMouse(not faded) end
-    local clear = faded or (db.lockBoard and not hoverUI)
+    if board.titleHover then board.titleHover:EnableMouse(true) end
+    local clear = db.lockBoard and not hoverUI
     for _, bar in pairs(board.sectionBars) do bar:EnableMouse(not clear) end
 end
 
-local fadeTicker
-local function fadeWatch()
+function TacticalUnitBoard.SetFaded(faded, immediate)
     local board = TacticalUnitBoard.frame
-    if not (board and board.bzFaded) then
-        if fadeTicker then fadeTicker:Cancel() end
-        fadeTicker = nil
-        return
-    end
-    if mouseOnBoard(board) then TacticalUnitBoard.Wake() end
-end
-
-function TacticalUnitBoard.SetFaded(faded)
-    local board = TacticalUnitBoard.frame
-    if not board or not ns.Protectable() then return end
+    if not board then return end
     faded = faded and true or false
-    if (board.bzFaded and true or false) == faded then return end
+    local changed = (board.bzFaded and true or false) ~= faded
     board.bzFaded = faded
-    TacticalUnitBoard.LayoutNow()
-    TacticalUnitBoard.UpdateMouse()
     if faded then
-        if not fadeTicker and C_Timer and C_Timer.NewTicker then fadeTicker = C_Timer.NewTicker(0.1, fadeWatch) end
-    else
-        if fadeTicker then fadeTicker:Cancel() end
-        fadeTicker = nil
-        if ns.Engine then ns.Engine.MarkAll() end
+        board:SetAlpha(0)
+    elseif immediate or Kit.InCombat() then
+        board:SetAlpha(1)
+    end
+    if changed then
+        TacticalUnitBoard.UpdateMouse()
+        if not faded and ns.Engine and not Kit.InCombat() then ns.Engine.MarkAll() end
     end
 end
 
@@ -1757,9 +1949,40 @@ function TacticalUnitBoard.BeforeCombat()
     local board = TacticalUnitBoard.frame
     local db = ns.DB()
     if not board or not db then return end
-    if board.bzFaded then TacticalUnitBoard.SetFaded(false) end
+    cancelSectionDrag(board)
+    local grip = board.resizeGrip
+    local wasSizing = grip and grip.sizing and true or false
+    if wasSizing then
+        grip.sizing = false
+        grip:SetScript("OnUpdate", nil)
+    end
+    local wasDraggingTitle = draggingTitle
+    if wasDraggingTitle then
+        draggingTitle = false
+    end
+    if wasDraggingTitle or wasSizing then
+        if not Kit.InCombat() then
+            TacticalUnitBoard.pendingStopMove = false
+            board:StopMovingOrSizing()
+            TacticalUnitBoard.persistBoardPosition(board)
+        else
+            TacticalUnitBoard.pendingStopMove = true
+            Kit.AfterCombat("BayzUI-BuffDispel.stopMove", TacticalUnitBoard.AfterCombat)
+        end
+    end
+    if board.bzFaded then TacticalUnitBoard.SetFaded(false, true) end
     if db.fade then board:SetAlpha(1) end
     TacticalUnitBoard.ApplyOpacity()
+end
+
+function TacticalUnitBoard.AfterCombat()
+    local board = TacticalUnitBoard.frame
+    if not board or Kit.InCombat() then return end
+    if TacticalUnitBoard.pendingStopMove then
+        TacticalUnitBoard.pendingStopMove = false
+        board:StopMovingOrSizing()
+        TacticalUnitBoard.persistBoardPosition(board)
+    end
 end
 
 function TacticalUnitBoard.Wake()
@@ -1774,6 +1997,10 @@ end
 function TacticalUnitBoard.RefreshAll()
     for _, cell in ipairs(ns.Cells.list) do
         if ns.Protectable() then TacticalUnitBoard.EnsureAuraDisplay(cell) end
+        for _, part in ipairs(cell._ezAuraParts or {}) do
+            styleAuraFont(part.name, "GameFontHighlightSmall", 9)
+            styleAuraFont(part.badge, "GameFontNormalSmall", 8)
+        end
         TacticalUnitBoard.RefreshCell(cell)
         TacticalUnitBoard.RefreshTooltip(cell)
     end

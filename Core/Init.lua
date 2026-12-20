@@ -8,6 +8,15 @@ ns.CHAT_PREFIX = "|cff5CE0B8BayzUI - Buff & Dispel:|r "
 ns.SMALL_CELL_SIZE = 24
 ns.REAGENT_LOW_STOCK = 5
 
+ns.ALERT_SOUNDS = {
+    { key = "RAID_WARNING",   kit = "RAID_WARNING",           fallback = 8959,  labelKey = "SOUND_RAID_WARNING" },
+    { key = "READY_CHECK",    kit = "READY_CHECK",            fallback = 8960,  labelKey = "SOUND_READY_CHECK" },
+    { key = "TELL_MESSAGE",   kit = "TELL_MESSAGE",           fallback = 3081,  labelKey = "SOUND_TELL_MESSAGE" },
+    { key = "ALARM_CLOCK",    kit = "ALARM_CLOCK_WARNING_3",  fallback = 12867, labelKey = "SOUND_ALARM_CLOCK" },
+    { key = "MAP_PING",       kit = "MAP_PING",               fallback = 3175,  labelKey = "SOUND_MAP_PING" },
+    { key = "QUEST_COMPLETE", kit = "IG_QUEST_LIST_COMPLETE", fallback = 878,   labelKey = "SOUND_QUEST_COMPLETE" },
+}
+
 ns.DEFAULTS = {
     lang = "Auto",
     showBoard = true,
@@ -18,6 +27,7 @@ ns.DEFAULTS = {
     showPets = true,
     soundAlert = true,
     combatSoundAlert = false,
+    alertSound = "RAID_WARNING",
     stopcastDispel = true,
     smartBuff = true,
     trackSecondBuff = true,
@@ -43,6 +53,7 @@ ns.DEFAULTS = {
     opacity = 1.0,
     selectedBuffSlot1ByClass = {},
     selectedBuffSlot2ByClass = {},
+    neverCleanse = {},
 }
 
 function ns.Plain(v)
@@ -66,7 +77,7 @@ function ns.Api(space, name, legacy)
 end
 
 function ns.Protectable()
-    return ns.loginWindow == true or not Kit.InCombat()
+    return not Kit.InCombat()
 end
 
 function ns.Now()
@@ -186,6 +197,13 @@ function ns:InitializeDatabase()
     if db.collapsedGroups.cleanse == nil then db.collapsedGroups.cleanse = false end
     for _, field in ipairs({ "selectedBuffSlot1ByClass", "selectedBuffSlot2ByClass" }) do
         if type(db[field]) ~= "table" then db[field] = {} end
+    end
+    if type(db.neverCleanse) ~= "table" then db.neverCleanse = {} end
+    if type(db.neverCleanseSpells) == "table" then
+        for id, on in pairs(db.neverCleanseSpells) do
+            local n = tonumber(id)
+            if n and on and db.neverCleanse[n] == nil then db.neverCleanse[n] = true end
+        end
     end
     Kit.Migrate(db, ns.MIGRATIONS, "kitSteps")
     return db

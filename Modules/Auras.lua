@@ -197,13 +197,16 @@ function Auras.CheckCombatOwnExpiry(now)
             if not rec.alerted then
                 rec.alerted = true
                 local def = ns.Book and ns.Book.Buff and ns.Book.Buff(key)
-                local label = (def and (def.name or def.key)) or key
+                local label = (def and (def.displayName or def.name or def.key)) or key
                 warned = warned or {}
                 warned[#warned + 1] = { key = key, name = label, rem = rem }
                 if _G.UIErrorsFrame and type(_G.UIErrorsFrame.AddMessage) == "function" then
-                    local msg = (GetLocale and GetLocale() == "koKR")
-                        and string.format("%s 만료 임박 (%d초)", label, math.ceil(rem))
-                        or string.format("%s expiring soon (%ds)", label, math.ceil(rem))
+                    local fmt = ns.L and ns:L("MSG_BUFF_EXPIRING")
+                    if not fmt or fmt == "MSG_BUFF_EXPIRING" then
+                        local loc = ns.GetActiveLocaleCode and ns:GetActiveLocaleCode() or "enUS"
+                        fmt = (loc == "koKR") and "%s 만료 임박 (%d초)" or "%s expiring soon (%ds)"
+                    end
+                    local msg = string.format(fmt, label, math.ceil(rem))
                     pcall(_G.UIErrorsFrame.AddMessage, _G.UIErrorsFrame, msg, 1.0, 0.78, 0.20)
                 end
             end
@@ -348,17 +351,118 @@ function Auras.ReadBuffs(unit, defs, out)
     return true
 end
 
+local neverCleanseCache, neverCleanseRef1, neverCleanseRef2
+local neverCleanseGen, neverCleanseBuiltGen = 1, 0
+
+function Auras.InvalidateNeverCleanse()
+    neverCleanseGen = neverCleanseGen + 1
+    neverCleanseCache = nil
+end
+
+function Auras.NeverCleanseGen()
+    return neverCleanseGen
+end
+
 function Auras.NeverCleanseSet()
+    local db = ns.DB()
+    local t1 = db and db.neverCleanse or nil
+    local t2 = db and db.neverCleanseSpells or nil
+    if neverCleanseCache and neverCleanseBuiltGen == neverCleanseGen
+        and neverCleanseRef1 == t1 and neverCleanseRef2 == t2 then
+        return neverCleanseCache
+    end
     local set = {}
     for id in pairs(ns.NEVER_CLEANSE_SPELLS or {}) do set[id] = true end
-    local db = ns.DB()
-    if db and type(db.neverCleanseSpells) == "table" then
-        for id, on in pairs(db.neverCleanseSpells) do
+    if type(t1) == "table" then
+        for id, on in pairs(t1) do
             local n = tonumber(id)
             if n and on then set[n] = true end
         end
     end
+    if type(t2) == "table" then
+        for id, on in pairs(t2) do
+            local n = tonumber(id)
+            if n and on then set[n] = true end
+        end
+    end
+    neverCleanseCache = set
+    neverCleanseRef1, neverCleanseRef2 = t1, t2
+    neverCleanseBuiltGen = neverCleanseGen
     return set
+end
+
+local function refreshNeverCleanseDisplays()
+    if ns.Engine and ns.Engine.MarkAll then ns.Engine.MarkAll() end
+    if ns.Board and ns.Board.RefreshAuraDisplays then
+        ns.Board.RefreshAuraDisplays()
+    elseif ns.Board and ns.Board.RefreshAll then
+        ns.Board.RefreshAll()
+    end
+end
+
+function Auras.AddNeverCleanse(spellID)
+    local id = Kit.Num(spellID)
+    if not id or id <= 0 or math.floor(id) ~= id then return false end
+    local db = ns.DB()
+    if not db then return false end
+    if type(db.neverCleanse) ~= "table" then db.neverCleanse = {} end
+    db.neverCleanse[id] = true
+    Auras.InvalidateNeverCleanse()
+    refreshNeverCleanseDisplays()
+    return true
+end
+
+function Auras.RemoveNeverCleanse(spellID)
+    local id = Kit.Num(spellID)
+    if not id then return false end
+    local db = ns.DB()
+    if not db then return false end
+    local removed = false
+    if type(db.neverCleanse) == "table" and db.neverCleanse[id] ~= nil then
+        db.neverCleanse[id] = nil
+        removed = true
+    end
+    if type(db.neverCleanseSpells) == "table" and db.neverCleanseSpells[id] ~= nil then
+        db.neverCleanseSpells[id] = nil
+        removed = true
+    end
+    if removed then
+        Auras.InvalidateNeverCleanse()
+        refreshNeverCleanseDisplays()
+    end
+    return removed
+end
+
+function Auras.ListNeverCleanse()
+    local set = Auras.NeverCleanseSet()
+    local builtin = ns.NEVER_CLEANSE_SPELLS or {}
+    local list = {}
+    for id in pairs(set) do
+        local name, icon
+        if ns.Book and ns.Book.Info then
+            local n, _, ic = ns.Book.Info(id)
+            name, icon = n, ic
+        end
+        if not name then
+            name = ns.Ask(ns.Api("C_Spell", "GetSpellName", "GetSpellInfo"), id)
+        end
+        if not icon then
+            icon = ns.Ask(ns.Api("C_Spell", "GetSpellTexture", "GetSpellTexture"), id) or 134400
+        end
+        list[#list + 1] = { id = id, name = name, icon = icon, builtin = builtin[id] == true }
+    end
+    table.sort(list, function(a, b)
+        if a.builtin ~= b.builtin then return not a.builtin end
+        return a.id < b.id
+    end)
+    return list
+end
+
+local function debuffSort(a, b)
+    local types = ns.DEBUFF_TYPES
+    local oa = (types and types[a.dispelType] and types[a.dispelType].order) or 9
+    local ob = (types and types[b.dispelType] and types[b.dispelType].order) or 9
+    return oa < ob
 end
 
 function Auras.ReadDebuffs(unit, types, out)
@@ -397,11 +501,9 @@ function Auras.ReadDebuffs(unit, types, out)
             out.debuffs[#out.debuffs + 1] = d
         end
     end
-    table.sort(out.debuffs, function(a, b)
-        local oa = ns.DEBUFF_TYPES[a.dispelType] and ns.DEBUFF_TYPES[a.dispelType].order or 9
-        local ob = ns.DEBUFF_TYPES[b.dispelType] and ns.DEBUFF_TYPES[b.dispelType].order or 9
-        return oa < ob
-    end)
+    if #out.debuffs > 1 then
+        table.sort(out.debuffs, debuffSort)
+    end
     local helpful
     for _, d in ipairs(out.debuffs) do
         local cure = d.cure

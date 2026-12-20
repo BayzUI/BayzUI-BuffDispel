@@ -204,19 +204,33 @@ function Engine.RescanAll()
 end
 
 local lastAlert = 0
+function Engine.ResolveSoundKitID(soundKey)
+    local key = soundKey or ns.Setting("alertSound") or "RAID_WARNING"
+    local sk = _G.SOUNDKIT
+    for _, item in ipairs(ns.ALERT_SOUNDS or {}) do
+        if item.key == key then
+            return (type(sk) == "table" and sk[item.kit]) or item.fallback
+        end
+    end
+    return (type(sk) == "table" and sk.RAID_WARNING) or 8959
+end
+
 function Engine.DebuffAlert()
     if ns.Setting("soundAlert") == false or Kit.InCombat() then return end
     local now = ns.Now()
     if now - lastAlert < 3 then return end
     lastAlert = now
+    local kit = Engine.ResolveSoundKitID()
     local function play()
-        local kit = _G.SOUNDKIT and _G.SOUNDKIT.RAID_WARNING or 8959
         if type(PlaySound) == "function" then pcall(PlaySound, kit, "Master") end
     end
     if C_Timer and C_Timer.After then C_Timer.After(0, play) else play() end
 end
 
 local SOUND_IDS_MAX, SOUND_HANDLES_MAX = 300, 1500
+local SOUND_MIN_GAP = 1.5
+local lastSoundUpdateAt = -10
+
 function Engine.LearnSoundDebuff(d)
     local id = d and d.spellId
     local db = ns.DB()
@@ -231,8 +245,37 @@ function Engine.LearnSoundDebuff(d)
     Engine.soundsDirty = true
 end
 
+local function auraSoundUnits(db)
+    if Kit.Bool(ns.Ask(IsInRaid)) == true then
+        local out = {}
+        local groups = type(db and db.raidGroups) == "table" and db.raidGroups or nil
+        local getRoster = _G.GetRaidRosterInfo
+        for i = 1, 40 do
+            local u = "raid" .. i
+            local exists = Kit.Bool(ns.Ask(UnitExists, u))
+            if exists ~= false then
+                local allowed = true
+                if groups and type(getRoster) == "function" then
+                    local ok, _, _, subgroup = pcall(getRoster, i)
+                    subgroup = ok and Kit.Num(subgroup) or nil
+                    if subgroup and groups[subgroup] == false then allowed = false end
+                end
+                if allowed then out[#out + 1] = u end
+            end
+        end
+        if #out == 0 then
+            local n = Kit.Num(ns.Ask(_G.GetNumGroupMembers)) or 0
+            n = math.min(40, math.max(0, n))
+            for i = 1, n do out[#out + 1] = "raid" .. i end
+        end
+        if #out > 0 then return out end
+    end
+    return { "player", "party1", "party2", "party3", "party4" }
+end
+Engine.AuraSoundUnits = auraSoundUnits
+
 Engine.soundHandles = {}
-function Engine.UpdateAuraSounds()
+function Engine.UpdateAuraSounds(force)
     local ua = _G.C_UnitAuras
     local add = type(ua) == "table" and ua.AddAuraSound
     local remove = type(ua) == "table" and ua.RemoveAuraSound
@@ -240,22 +283,47 @@ function Engine.UpdateAuraSounds()
     local want = ns.Setting("combatSoundAlert") == true and ns.Setting("soundAlert") ~= false
     if Engine.auraSoundBroken or not (add and remove and trigger) then return end
     if Kit.InCombat() or ns.Auras.Restricted() then return end
+    local now = ns.Now()
+    if not force and now > 0 and (now - lastSoundUpdateAt) < SOUND_MIN_GAP then
+        if not Engine.soundRetryQueued and C_Timer and C_Timer.After then
+            Engine.soundRetryQueued = true
+            C_Timer.After(SOUND_MIN_GAP, function()
+                Engine.soundRetryQueued = false
+                if Engine.soundsDirty then Engine.UpdateAuraSounds(true) end
+            end)
+        end
+        return
+    end
+    lastSoundUpdateAt = now
     local db = ns.DB() or {}
     local types = ns.Book.model.dispelTypes or {}
-    local units = { "player", "party1", "party2", "party3", "party4" }
+    local soundKitID = Engine.ResolveSoundKitID()
+    if Engine.registeredSoundKit ~= nil and Engine.registeredSoundKit ~= soundKitID then
+        for key, handle in pairs(Engine.soundHandles) do
+            if handle ~= true then pcall(remove, handle) end
+            Engine.soundHandles[key] = nil
+        end
+    end
+    Engine.registeredSoundKit = soundKitID
+    local units = auraSoundUnits(db)
     local keep = {}
     local count = 0
     if want then
+        local capped = false
         for id, dtype in pairs(type(db.soundDebuffs) == "table" and db.soundDebuffs or {}) do
+            if capped then break end
             if types[dtype] then
                 for _, u in ipairs(units) do
                     count = count + 1
-                    if count > SOUND_HANDLES_MAX then break end
+                    if count > SOUND_HANDLES_MAX then
+                        capped = true
+                        break
+                    end
                     local key = u .. ":" .. tostring(id)
                     keep[key] = true
                     if not Engine.soundHandles[key] then
                         local ok, handle = pcall(add, trigger, {
-                            unitToken = u, spellID = id, soundKitID = (_G.SOUNDKIT and _G.SOUNDKIT.RAID_WARNING) or 8959,
+                            unitToken = u, spellID = id, soundKitID = soundKitID,
                             outputChannel = "Master", throttleSeconds = 3,
                         })
                         if not ok then
@@ -289,6 +357,8 @@ local function rosterChanged()
     ns.Cells.Dirty()
     ns.Cells.ConfigureHeaders()
     ns.Board.Layout()
+    Engine.soundsDirty = true
+    if not Kit.InCombat() then Kit.Defer("BayzUI-BuffDispel.sounds", Engine.UpdateAuraSounds) end
 end
 
 function Engine.ModelChanged()
@@ -400,6 +470,7 @@ handlers.UNIT_INVENTORY_CHANGED = function(unit)
 end
 
 handlers.PLAYER_REGEN_ENABLED = function()
+    if ns.Board and ns.Board.AfterCombat then ns.Board.AfterCombat() end
     ns.Board.Wake()
     ns.Sequence.Reset(false)
     ns.Auras.ForgetRestriction()
@@ -487,41 +558,65 @@ for event, fn in pairs(handlers) do
 end
 
 local ticker
+local SLOW_BATCH = 16
+local slowCursor = 1
+local slowRead = {}
+
+local function refreshBoardCell(cell)
+    if ns.Board and ns.Board.RefreshCell then ns.Board.RefreshCell(cell) end
+end
 
 local function slowPass()
     local board = ns.Board.frame
     if not (Engine.started and board and board:IsVisible()) then return end
+    local now = ns.Now()
     if ns.Auras and ns.Auras.CheckCombatOwnExpiry then
-        local warned = ns.Auras.CheckCombatOwnExpiry(ns.Now())
+        local warned = ns.Auras.CheckCombatOwnExpiry(now)
         if warned and ns.Board and ns.Board.RefreshCell then
-            Engine.ForUnitCells("player", function(cell) ns.Board.RefreshCell(cell) end)
+            Engine.ForUnitCells("player", refreshBoardCell)
         end
     end
-    local read = {}
-    for _, cell in ipairs(ns.Cells.list) do
-        if cell:IsVisible() then
+    local list = ns.Cells.list
+    local total = #list
+    if total == 0 then return end
+    for k in pairs(slowRead) do slowRead[k] = nil end
+    local limit = (total > SLOW_BATCH) and SLOW_BATCH or total
+    if slowCursor > total then slowCursor = 1 end
+    local processed = 0
+    local idx = slowCursor
+    for _ = 1, total do
+        local cell = list[idx]
+        idx = (idx % total) + 1
+        if cell and cell:IsVisible() then
             local unit = ns.Cells.Unit(cell)
             local state = unit and ns.Planner.states[unit]
             if state then
-                local changed = read[unit]
+                local changed = slowRead[unit]
                 if changed == nil then
-                    local dead, connected, eligible = state.dead, state.connected, state.eligible
-                    ns.Auras.ReadUnit(unit, state)
-                    if unit == "target" then state.eligible = ns.Auras.TargetEligible() end
-                    changed = dead ~= state.dead or connected ~= state.connected or eligible ~= state.eligible
-                    read[unit] = changed
-                    if changed then Engine.Mark(unit) end
+                    if unit == "target" or (now - (state._slowReadAt or -10)) >= 1.5 then
+                        local dead, connected, eligible = state.dead, state.connected, state.eligible
+                        ns.Auras.ReadUnit(unit, state)
+                        if unit == "target" then state.eligible = ns.Auras.TargetEligible() end
+                        state._slowReadAt = now
+                        changed = dead ~= state.dead or connected ~= state.connected or eligible ~= state.eligible
+                        if changed then Engine.Mark(unit) end
+                    else
+                        changed = false
+                    end
+                    slowRead[unit] = changed
                 end
                 if not changed then ns.Board.RefreshRange(cell) end
             end
+            processed = processed + 1
+            if processed >= limit then break end
         end
     end
+    slowCursor = idx
 end
 
 function Engine.Start()
     if Engine.started then return end
     ns:InitializeDatabase()
-    ns.loginWindow = true
     local ok, err = pcall(function()
         ns.Book.Rebuild()
         Engine.UpdateWatched()
@@ -530,7 +625,6 @@ function Engine.Start()
         ns.Board.Build()
         ns.Cells.ApplyAll()
     end)
-    ns.loginWindow = false
     if not ok then
         local h = geterrorhandler and geterrorhandler()
         if h then pcall(h, err) end
@@ -549,7 +643,7 @@ function Engine.Start()
         BoardCells = function() return ns.Board.DevRows() end,
         Windows = function()
             return { "BayzUIBuffDispelBoard", "BayzUIBuffDispelSettings", "BayzUIBuffDispelSpellsByLevel",
-                     "BayzUIBuffDispelDonate", "BayzUIBuffDispelSpellbookPanel" }
+                     "BayzUIBuffDispelDonate", "BayzUIBuffDispelSpellbookPanel", "BayzUIBuffDispelNeverCleanse" }
         end,
         Slash = function() return { "BAYZUIBUFFDISPEL", "BAYZUITALENTBUILD" } end,
         Model = function()
