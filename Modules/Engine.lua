@@ -145,15 +145,38 @@ function Engine.Replan(unit)
     end
 end
 
-function Engine.Mark(unit)
-    if not Engine.watched[unit] then return end
-    Engine.dirty[unit] = true
+local combatFlushQueued = false
+local function runCombatFlush()
+    combatFlushQueued = false
+    Engine.Flush()
+end
+
+local function scheduleFlush()
+    if Kit.InCombat() and C_Timer and type(C_Timer.After) == "function" then
+        if combatFlushQueued then return end
+        combatFlushQueued = true
+        C_Timer.After(0.08, runCombatFlush)
+        return
+    end
     Kit.Defer("BayzUI-BuffDispel.flush", Engine.Flush)
 end
 
+function Engine.Mark(unit)
+    if not Engine.watched[unit] then return end
+    Engine.dirty[unit] = true
+    scheduleFlush()
+end
+
 function Engine.MarkAll()
-    for unit in pairs(Engine.watched) do Engine.dirty[unit] = true end
-    Kit.Defer("BayzUI-BuffDispel.flush", Engine.Flush)
+    local states = ns.Planner and ns.Planner.states
+    for unit in pairs(Engine.watched) do
+        local st = states and states[unit]
+        if not (st and st.exists == false and (unit:find("^raid%d") or unit:find("^raidpet%d"))
+            and Kit.Bool(ns.Ask(UnitExists, unit)) ~= true) then
+            Engine.dirty[unit] = true
+        end
+    end
+    scheduleFlush()
 end
 
 local function boardUnitsNow()
@@ -192,8 +215,8 @@ function Engine.Flush()
         elseif next(changed) then
             ns.Cells.Dirty(changed)
         end
+        ns.Board.UpdateLabels()
     end
-    ns.Board.UpdateLabels()
 end
 
 function Engine.RescanAll()
@@ -433,10 +456,11 @@ handlers.PLAYER_REGEN_DISABLED = function()
     ns.Board.BeforeCombat()
     ns.Sequence.RestartIdle()
     if not Kit.InCombat() then
-
-        Engine.Flush()
+        if next(Engine.dirty) ~= nil then Engine.Flush() end
         Kit.CancelAfterCombat("BayzUI-BuffDispel.apply")
-        ns.Cells.ApplyAll()
+        if ns.Cells.pendingAll or next(ns.Cells.pendingUnits) ~= nil then
+            ns.Cells.ApplyPending()
+        end
     end
     Engine.combatStarting = false
     ns.Auras.ForgetRestriction()
@@ -485,8 +509,22 @@ handlers.PLAYER_DEAD = function()
     Engine.MarkAll()
 end
 
+local cdCombatQueued = false
+local function deferCooldowns()
+    cdCombatQueued = false
+    ns.Board.refreshAllCellCooldowns(true)
+end
+
 handlers.SPELL_UPDATE_COOLDOWN = function()
-    Kit.Defer("BayzUI-BuffDispel.cooldowns", function() ns.Board.refreshAllCellCooldowns(true) end)
+    local board = ns.Board and ns.Board.frame
+    if not (board and board:IsShown()) then return end
+    if Kit.InCombat() and C_Timer and type(C_Timer.After) == "function" then
+        if cdCombatQueued then return end
+        cdCombatQueued = true
+        C_Timer.After(0.08, deferCooldowns)
+        return
+    end
+    Kit.Defer("BayzUI-BuffDispel.cooldowns", deferCooldowns)
 end
 
 handlers.BAG_UPDATE_DELAYED = function()

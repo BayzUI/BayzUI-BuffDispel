@@ -40,6 +40,10 @@ local function readIcon(id)
     return nil
 end
 
+local function deferredBookRebuild()
+    if Book.Rebuild() and ns.Engine and ns.Engine.ModelChanged then ns.Engine.ModelChanged() end
+end
+
 local function requestLoad(id)
     local fn = ns.Api("C_Spell", "RequestLoadSpellData")
     if not fn then return end
@@ -51,11 +55,9 @@ local function requestLoad(id)
         waitingLoad = true
         Kit.On(LOAD_OWNER, "SPELL_DATA_LOAD_RESULT", function(_, _, spellID)
             spellID = Kit.Num(spellID)
-            if spellID and infoCache[spellID] then infoCache[spellID].stale = true end
-
-            Kit.Defer("BayzUI-BuffDispel.bookRebuild", function()
-                if Book.Rebuild() and ns.Engine and ns.Engine.ModelChanged then ns.Engine.ModelChanged() end
-            end)
+            if not (spellID and infoCache[spellID]) then return end
+            infoCache[spellID].stale = true
+            Kit.Defer("BayzUI-BuffDispel.bookRebuild", deferredBookRebuild)
         end)
     end
 end

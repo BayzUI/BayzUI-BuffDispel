@@ -342,8 +342,107 @@ local function idleLook(cell, state, size, badgeKey)
     end
 end
 
-local function nameFor(cell, state)
-    local name = state and state.name
+local subscribedPrivacy
+local nameFor, syncAuraTexts
+
+local function repaintPrivacyTextInCombat(cell)
+    if not (cell and cell.face and ns.Cells and ns.Planner and ns.Planner.states) then return end
+    local unit = ns.Cells.Unit(cell)
+    local state = unit and ns.Planner.states[unit]
+    if not (unit and state and state.exists) then return end
+    if cell.bzTarget and not state.eligible then return end
+    cell.unit = unit
+    local shortName = nameFor(cell, state)
+    cell._ezShortName = shortName
+    local size = cellSize(cell)
+    if cell.nameText then
+        fitText(cell.nameText, shortName, size - 4, 10, 7)
+    end
+    syncAuraTexts(cell)
+    cell._lastTipSig = nil
+    TacticalUnitBoard.RefreshTooltip(cell)
+end
+
+local function onPrivacyChange()
+    local inCombat = Kit.InCombat()
+    if ns.Cells and type(ns.Cells.list) == "table" then
+        for _, cell in ipairs(ns.Cells.list) do
+            if cell then
+                if inCombat then
+                    repaintPrivacyTextInCombat(cell)
+                else
+                    cell._lastTipSig = nil
+                    TacticalUnitBoard.RefreshCell(cell)
+                    TacticalUnitBoard.RefreshTooltip(cell)
+                end
+            end
+        end
+    end
+    if not inCombat and ns.Engine and type(ns.Engine.MarkAll) == "function" then
+        pcall(ns.Engine.MarkAll)
+    end
+end
+
+local function privacyApi()
+    local priv = rawget(_G, "BayzUI_Privacy")
+    if type(priv) ~= "table" then return nil end
+    if subscribedPrivacy ~= priv and type(priv.OnChange) == "function" then
+        subscribedPrivacy = priv
+        pcall(priv.OnChange, "BuffDispel", onPrivacyChange)
+    end
+    if type(priv.Active) ~= "function" then return nil end
+    local ok, active = pcall(priv.Active, "buffdispel")
+    if not ok or Kit.IsSecret(active) or active ~= true then return nil end
+    return priv
+end
+
+local function privacyUnitRole(unit, cell, state)
+    if type(unit) ~= "string" or unit == "" then return false, false end
+    if (cell and cell.bzPet)
+        or (ns.Cells and type(ns.Cells.IsPetUnit) == "function" and ns.Cells.IsPetUnit(unit))
+        or unit == "pet" or unit:find("^partypet%d") ~= nil or unit:find("^raidpet%d") ~= nil then
+        return false, true
+    end
+    if (state and state.isPlayer == true) or Kit.Bool(ns.Ask(rawget(_G, "UnitIsPlayer"), unit)) == true then
+        return true, false
+    end
+    local guid = (state and type(state.guid) == "string" and state.guid) or Kit.Str(ns.Ask(rawget(_G, "UnitGUID"), unit))
+    if guid and guid:find("^Player%-") then return true, false end
+    if guid and guid:find("^Pet%-") then return false, true end
+    if Kit.Bool(ns.Ask(rawget(_G, "UnitPlayerControlled"), unit)) == true
+        or Kit.Bool(ns.Ask(rawget(_G, "UnitIsUnit"), "pet", unit)) == true
+        or Kit.Bool(ns.Ask(rawget(_G, "UnitIsBattlePetCompanion"), unit)) == true then
+        return false, true
+    end
+    return false, false
+end
+
+local function privacyUnitName(unit, rawName, cell, state)
+    local priv = privacyApi()
+    if not priv then return rawName, false, false end
+    local isPlayer, isPet = privacyUnitRole(unit, cell, state)
+    if not isPlayer and not isPet then return rawName, false, false end
+    local raw = (type(rawName) == "string" and not Kit.IsSecret(rawName)) and rawName or ""
+    local fn = priv.TransformPrimary
+    if type(fn) == "function" then
+        local ok, out, changed = pcall(fn, unit, raw, "buffdispel", isPet == true)
+        if ok and not Kit.IsSecret(out) and not Kit.IsSecret(changed) and changed == true and type(out) == "string" then
+            return out, true, (out == "")
+        end
+    end
+    if type(priv.PrimaryMode) == "function" then
+        local okM, mode = pcall(priv.PrimaryMode)
+        if okM and not Kit.IsSecret(mode) and mode == "hide" then
+            return "", true, true
+        end
+    end
+    return rawName, false, false
+end
+
+nameFor = function(cell, state)
+    local unit = (cell and cell.unit) or (state and state.unit)
+    local name, _, hidden = privacyUnitName(unit, state and state.name, cell, state)
+    if hidden then return "" end
     if cell.bzTarget then return "▶" .. TacticalUnitBoard.shortenUnitName(name, 3) end
     return TacticalUnitBoard.shortenUnitName(name, 4)
 end
@@ -407,13 +506,21 @@ end
 
 local function styleAuraFont(fs, template, targetSize)
     if not fs then return end
+    if type(fs.IsForbidden) == "function" then
+        local okF, forb = pcall(fs.IsForbidden, fs)
+        if not okF or forb then return end
+    end
     local look = rawget(_G, "BayzUILook")
     if type(look) == "table" and type(look.Text) == "function" then
         if pcall(look.Text, fs, "outline", { height = targetSize }) then return end
     end
     local fontObj = _G[template]
-    if fontObj and fs.SetFontObject then pcall(fs.SetFontObject, fs, fontObj) end
-    local path, rawSize, flags = fs:GetFont()
+    if fontObj and fs.SetFontObject then
+        if not pcall(fs.SetFontObject, fs, fontObj) then return end
+    end
+    if type(fs.GetFont) ~= "function" then return end
+    local okG, path, rawSize, flags = pcall(fs.GetFont, fs)
+    if not okG then return end
     path = path or _G.STANDARD_TEXT_FONT
     if path then
         local outFlags
@@ -423,8 +530,9 @@ local function styleAuraFont(fs, template, targetSize)
             outFlags = "OUTLINE"
         end
         if fs.SetTextScale and rawSize and rawSize > 0 then
-            pcall(fs.SetFont, fs, path, rawSize, outFlags)
-            fs:SetTextScale(targetSize / rawSize)
+            if pcall(fs.SetFont, fs, path, rawSize, outFlags) then
+                pcall(fs.SetTextScale, fs, targetSize / rawSize)
+            end
         else
             pcall(fs.SetFont, fs, path, targetSize, outFlags)
         end
@@ -647,7 +755,7 @@ function TacticalUnitBoard.RefreshAuraDisplays()
     end
 end
 
-local function syncAuraTexts(cell)
+syncAuraTexts = function(cell)
     local parts = cell._ezAuraParts
     if not parts then return end
     local c = cell._ezClassColor or classColor(nil)
@@ -876,7 +984,9 @@ function TacticalUnitBoard.cellCooldownSpellID(cell)
     return def and def.highestSingle and def.highestSingle.id or nil
 end
 
-function TacticalUnitBoard.refreshCellCooldown(cell, changed)
+local cdPassCache = {}
+
+function TacticalUnitBoard.refreshCellCooldown(cell, changed, cache)
     local cd = cell and cell.cooldown
     if not cd then return end
     local spellID = TacticalUnitBoard.cellCooldownSpellID(cell)
@@ -889,17 +999,38 @@ function TacticalUnitBoard.refreshCellCooldown(cell, changed)
         cell._ezCdSpell = spellID
         changed = true
     end
-    local start, duration, modRate
-    local ok, info = pcall(C_Spell.GetSpellCooldown, spellID)
-    if ok and type(info) == "table" and not Kit.IsSecret(info) then
-        start, duration, modRate = info.startTime, info.duration, info.modRate
+    local entry = cache and cache[spellID]
+    local start, duration, modRate, isSecret
+    if entry then
+        start, duration, modRate, isSecret = entry[1], entry[2], entry[3], entry[4]
+    else
+        local ok, info = pcall(C_Spell.GetSpellCooldown, spellID)
+        if ok and type(info) == "table" and not Kit.IsSecret(info) then
+            start, duration, modRate = info.startTime, info.duration, info.modRate
+        end
+        isSecret = Kit.IsSecret(start) or Kit.IsSecret(duration) or Kit.IsSecret(modRate)
+        if cache then
+            entry = { start, duration, modRate, isSecret }
+            cache[spellID] = entry
+        end
     end
-    if Kit.IsSecret(start) or Kit.IsSecret(duration) or Kit.IsSecret(modRate) then
+    if isSecret then
         if changed or not cell._ezCdSecret then
             local drawn = false
             if type(C_Spell.GetSpellCooldownDuration) == "function" and type(cd.SetCooldownFromDurationObject) == "function" then
-                local okD, obj = pcall(C_Spell.GetSpellCooldownDuration, spellID)
-                if okD and obj and pcall(cd.SetCooldownFromDurationObject, cd, obj) then drawn = true end
+                local obj
+                if entry then
+                    if not entry[6] then
+                        local okD, o = pcall(C_Spell.GetSpellCooldownDuration, spellID)
+                        entry[5] = okD and o or nil
+                        entry[6] = true
+                    end
+                    obj = entry[5]
+                else
+                    local okD, o = pcall(C_Spell.GetSpellCooldownDuration, spellID)
+                    if okD then obj = o end
+                end
+                if obj and pcall(cd.SetCooldownFromDurationObject, cd, obj) then drawn = true end
             end
             if not drawn and cd.SetCooldown then pcall(cd.SetCooldown, cd, start, duration) end
             cell._ezCdSecret = true
@@ -910,7 +1041,8 @@ function TacticalUnitBoard.refreshCellCooldown(cell, changed)
     end
     cell._ezCdSecret = nil
     start, duration = tonumber(start) or 0, tonumber(duration) or 0
-    if start > 0 and duration > 0 and (start + duration) > ns.Now() then
+    local now = (cache and cache._now) or ns.Now()
+    if start > 0 and duration > 0 and (start + duration) > now then
         if changed or cell._ezCdStart ~= start or cell._ezCdDur ~= duration then
             cd:SetCooldown(start, duration, tonumber(modRate) or 1)
             cell._ezCdStart, cell._ezCdDur = start, duration
@@ -926,16 +1058,19 @@ TacticalUnitBoard.RefreshCooldown = TacticalUnitBoard.refreshCellCooldown
 function TacticalUnitBoard.refreshAllCellCooldowns(changed)
     local board = TacticalUnitBoard.frame
     if not board or not board:IsShown() then return end
+    for k in pairs(cdPassCache) do cdPassCache[k] = nil end
+    cdPassCache._now = ns.Now()
     for _, cell in ipairs(ns.Cells.list) do
-        if cell:IsShown() then TacticalUnitBoard.refreshCellCooldown(cell, changed) end
+        if cell:IsShown() then TacticalUnitBoard.refreshCellCooldown(cell, changed, cdPassCache) end
     end
+    for k in pairs(cdPassCache) do cdPassCache[k] = nil end
 end
 
-local function tooltipSig(cell, unit, state)
+local function tooltipSig(cell, unit, state, shownName)
     local b = cell.bound or {}
     local about = aboutChoice(cell)
     local parts = {
-        cell.bzRole, tostring(unit), tostring(state.name), tostring(state.level), tostring(state.classFile),
+        cell.bzRole, tostring(unit), tostring(shownName ~= nil and shownName or state.name), tostring(state.level), tostring(state.classFile),
         tostring(state.connected), tostring(state.dead), tostring(about and about.castText),
         tostring(b.right and b.right.castText), tostring(b.gen), tostring(cell.wheelPick),
         tostring(Kit.InCombat()), tostring(ns.Sequence.NextText(cell)),
@@ -959,7 +1094,9 @@ function TacticalUnitBoard.presentCellTooltip(cell, force)
         if GameTooltip:IsOwned(cell) then GameTooltip:Hide() end
         return
     end
-    local sig = tooltipSig(cell, unit, state)
+    local displayName, privacyChanged, privacyHidden = privacyUnitName(unit, state.name, cell, state)
+    local sigName = privacyHidden and "\001hidden" or (privacyChanged and displayName or state.name)
+    local sig = tooltipSig(cell, unit, state, sigName)
     if not force and cell._lastTipSig == sig and GameTooltip:IsOwned(cell) and GameTooltip:IsShown() then return end
     cell._lastTipSig = sig
     local b = cell.bound or {}
@@ -968,8 +1105,17 @@ function TacticalUnitBoard.presentCellTooltip(cell, force)
     GameTooltip:ClearLines()
     local c = classColor(state.classFile)
     local suffix = cell.bzTarget and (" |cff5CE0B8" .. ns:L("TIP_TARGET_TAG") .. "|r") or ""
-    GameTooltip:AddLine(string.format("%s (%s)%s", state.name or unit,
-        string.format(ns:L("TIP_UNIT_LEVEL"), tonumber(state.level) or 0, state.classLocale or ""), suffix), c.r, c.g, c.b)
+    local levelText = string.format(ns:L("TIP_UNIT_LEVEL"), tonumber(state.level) or 0, state.classLocale or "")
+    if privacyHidden then
+        local trimmed = levelText:gsub("%s+$", "")
+        local fallback = (type(state.classLocale) == "string" and state.classLocale ~= "" and trimmed ~= "")
+            and trimmed
+            or (tostring(unit) .. (trimmed ~= "" and (" (" .. trimmed .. ")") or ""))
+        GameTooltip:AddLine(fallback .. suffix, c.r, c.g, c.b)
+    else
+        GameTooltip:AddLine(string.format("%s (%s)%s", privacyChanged and displayName or (state.name or unit),
+            levelText, suffix), c.r, c.g, c.b)
+    end
     if not state.connected then
         GameTooltip:AddLine(ns:L("STATUS_OFFLINE"), unpack(STYLE.textMuted))
     elseif state.dead then
@@ -1582,6 +1728,7 @@ function TacticalUnitBoard.Build()
 
     ns.Cells.Build(board)
     TacticalUnitBoard.LayoutNow()
+    privacyApi()
     return board
 end
 
@@ -1996,13 +2143,15 @@ end
 
 function TacticalUnitBoard.RefreshAll()
     for _, cell in ipairs(ns.Cells.list) do
-        if ns.Protectable() then TacticalUnitBoard.EnsureAuraDisplay(cell) end
-        for _, part in ipairs(cell._ezAuraParts or {}) do
-            styleAuraFont(part.name, "GameFontHighlightSmall", 9)
-            styleAuraFont(part.badge, "GameFontNormalSmall", 8)
+        if cell:IsShown() or ns.Cells.Unit(cell) ~= nil or not cell._isEmptySlot then
+            if ns.Protectable() then TacticalUnitBoard.EnsureAuraDisplay(cell) end
+            for _, part in ipairs(cell._ezAuraParts or {}) do
+                styleAuraFont(part.name, "GameFontHighlightSmall", 9)
+                styleAuraFont(part.badge, "GameFontNormalSmall", 8)
+            end
+            TacticalUnitBoard.RefreshCell(cell)
+            TacticalUnitBoard.RefreshTooltip(cell)
         end
-        TacticalUnitBoard.RefreshCell(cell)
-        TacticalUnitBoard.RefreshTooltip(cell)
     end
     TacticalUnitBoard.UpdateLabels()
 end

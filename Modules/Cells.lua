@@ -572,6 +572,7 @@ function Cells.Apply(cell)
     cell.bound = b
     cell.wheelPick = nil
     cell.appliedGen = Cells.gen
+    cell._ezEmptyApplied = (unit == nil and not cell:IsShown()) or nil
     return true
 end
 
@@ -585,7 +586,11 @@ function Cells.ApplyAll()
     end
     Cells.pendingAll, Cells.pendingUnits = false, {}
     for _, section in pairs(Cells.sections) do Cells.AdoptChildren(section) end
-    for _, cell in ipairs(Cells.list) do Cells.Apply(cell) end
+    for _, cell in ipairs(Cells.list) do
+        if cell:IsShown() or Cells.Unit(cell) ~= nil or not cell._ezEmptyApplied then
+            Cells.Apply(cell)
+        end
+    end
     if ns.Board and ns.Board.RefreshAll then ns.Board.RefreshAll() end
     return true
 end
