@@ -246,3 +246,48 @@ function Sequence.Reset(targetOnly)
     end
     return any
 end
+
+local GENERAL_MACROS = {
+    { name = "BayzBD_Main", body = "#showtooltip\n/click BayzUIBuffDispelMainTap LeftButton 1" },
+    { name = "BayzBD_Target", body = "#showtooltip\n/click BayzUIBuffDispelTargetTap LeftButton 1" },
+}
+
+function Sequence.CreateGeneralMacros()
+    if Kit.InCombat() then
+        ns.Print(ns:L("MSG_COMBAT_BLOCKED"))
+        return 0, 0, "combat"
+    end
+    local getIndex = _G.GetMacroIndexByName
+    local createMacro = _G.CreateMacro
+    local editMacro = _G.EditMacro
+    local getNum = _G.GetNumMacros
+    if type(createMacro) ~= "function" or type(editMacro) ~= "function" then
+        return 0, 0, "unavailable"
+    end
+    if ns.Cells and ns.Cells.SyncMacroProxies then ns.Cells.SyncMacroProxies() end
+    local maxGlobal = tonumber(_G.MAX_ACCOUNT_MACROS) or 120
+    local numGlobal = 0
+    if type(getNum) == "function" then
+        local ok, g = pcall(getNum)
+        numGlobal = ok and Kit.Num(g) or 0
+    end
+    local created, updated = 0, 0
+    for _, spec in ipairs(GENERAL_MACROS) do
+        local idx = type(getIndex) == "function" and Kit.Num(ns.Ask(getIndex, spec.name)) or 0
+        if idx and idx > 0 then
+            local ok = pcall(editMacro, idx, spec.name, "INV_MISC_QUESTIONMARK", spec.body)
+            if ok then updated = updated + 1 end
+        elseif numGlobal < maxGlobal then
+            local ok, newIdx = pcall(createMacro, spec.name, "INV_MISC_QUESTIONMARK", spec.body, false)
+            if ok and newIdx then
+                created = created + 1
+                numGlobal = numGlobal + 1
+            end
+        else
+            ns.Print(ns:L("MSG_MACROS_FULL"))
+            return created, updated, "full"
+        end
+    end
+    ns.Print(string.format(ns:L("MSG_MACROS_READY"), created, updated))
+    return created, updated, nil
+end

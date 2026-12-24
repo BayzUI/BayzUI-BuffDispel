@@ -502,6 +502,7 @@ handlers.PLAYER_REGEN_ENABLED = function()
     ns.Cells.Dirty()
     ns.Board.Layout()
     if Engine.soundsDirty then Kit.Defer("BayzUI-BuffDispel.sounds", Engine.UpdateAuraSounds) end
+    if ns.Auras and ns.Auras.UpdateSleepingBagBanner then pcall(ns.Auras.UpdateSleepingBagBanner) end
 end
 
 handlers.PLAYER_DEAD = function()
@@ -530,6 +531,7 @@ end
 handlers.BAG_UPDATE_DELAYED = function()
     Kit.Defer("BayzUI-BuffDispel.bags", function()
         ns.Board.UpdateLabels()
+        if ns.Auras and ns.Auras.UpdateSleepingBagBanner then pcall(ns.Auras.UpdateSleepingBagBanner) end
         if not Kit.InCombat() and ns.Planner.UpdateGroupBuffs(boardUnitsNow()) then
             for unit in pairs(Engine.watched) do Engine.Replan(unit) end
             ns.Cells.Dirty()

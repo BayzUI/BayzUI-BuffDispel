@@ -455,6 +455,22 @@ local function ensureWindow()
         }
     end
 
+    local function reminderCheck(dbKey, labelKey, tipKey, hidden)
+        return {
+            kind = "toggle",
+            key = dbKey,
+            hidden = hidden,
+            text = function() return ns:L(labelKey) end,
+            tip = function() return ns:L(tipKey) end,
+            get = function() return ns.Setting(dbKey) ~= false end,
+            set = function(on)
+                if not BayzUI_BuffDispelDB then return end
+                BayzUI_BuffDispelDB[dbKey] = on and true or false
+                if ns.Reminders then ns.Reminders.Update() end
+            end,
+        }
+    end
+
     local function learnableCount()
         if not (ns.TrainerSpells and type(ns.TrainerSpells.BuildView) == "function") then return 0 end
         local ok, view = pcall(ns.TrainerSpells.BuildView)
@@ -606,6 +622,27 @@ local function ensureWindow()
                         rows = {
                             boardCheck("smartBuff", "OPT_SMART_BUFF"),
                             boardCheck("autoDownrank", "OPT_AUTO_DOWNRANK"),
+                            { kind = "toggle", key = "upgradeLowerRankBuff",
+                                text = function() return ns:L("OPT_UPGRADE_LOWER_RANK") end,
+                                tip = function() return ns:L("TIP_UPGRADE_LOWER_RANK") end,
+                                get = function() return ns.Setting("upgradeLowerRankBuff") ~= false end,
+                                set = function(on)
+                                    if not BayzUI_BuffDispelDB then return end
+                                    BayzUI_BuffDispelDB.upgradeLowerRankBuff = on and true or false
+                                    ns.OnSettingChanged()
+                                end },
+                            { kind = "toggle", key = "sleepingBagReminder",
+                                text = function() return ns:L("OPT_SLEEPING_BAG") end,
+                                tip = function() return ns:L("TIP_SLEEPING_BAG") end,
+                                get = function() return ns.Setting("sleepingBagReminder") ~= false end,
+                                set = function(on)
+                                    if not BayzUI_BuffDispelDB then return end
+                                    BayzUI_BuffDispelDB.sleepingBagReminder = on and true or false
+                                    if ns.Auras and ns.Auras.UpdateSleepingBagBanner then ns.Auras.UpdateSleepingBagBanner() end
+                                end },
+                            reminderCheck("manaGemReminder", "OPT_MANA_GEM", "TIP_MANA_GEM",
+                                function() return ns.PlayerClass() ~= "MAGE" end),
+                            reminderCheck("scrollReminder", "OPT_SCROLL", "TIP_SCROLL"),
                             boardCheck("spellUprank", "OPT_SPELL_UPRANK"),
                             boardCheck("trackSecondBuff", "OPT_TRACK_SECOND_BUFF"),
                             boardCheck("groupBuffAuto", "OPT_GROUP_BUFF_AUTO"),
@@ -674,31 +711,6 @@ local function ensureWindow()
                                 text = function() return ns:L("BTN_TEST_ALERT") end,
                                 tip = function() return ns:L("TIP_TEST_ALERT") end,
                                 run = function(w) playTestAlert(w) end },
-                            { kind = "action", key = "quickLock", tone = "green",
-                                text = function()
-                                    return ns:L((BayzUI_BuffDispelDB and BayzUI_BuffDispelDB.lockBoard) and "BTN_UNLOCK" or "BTN_LOCK")
-                                end,
-                                run = function()
-                                    if not BayzUI_BuffDispelDB then return end
-                                    BayzUI_BuffDispelDB.lockBoard = not BayzUI_BuffDispelDB.lockBoard
-                                    ns.Board.Layout()
-                                    ns.Board.ShowHoverUI(false)
-                                end },
-                            { kind = "action", key = "quickTrainer",
-                                text = function()
-                                    local n = learnableCount()
-                                    local base = ns:L("BTN_SPELLS_BY_LEVEL")
-                                    return n > 0 and (base .. " |cffFFD83A(+" .. tostring(n) .. ")|r") or base
-                                end,
-                                run = function() if ns.ToggleSpellsByLevel then ns:ToggleSpellsByLevel() end end },
-                            { kind = "action", key = "quickGroupCheck",
-                                text = function() return ns:L("BTN_RUN_GROUP_CHECK") end,
-                                tip = function() return ns:L("CHECK_TIP") end,
-                                run = function()
-                                    if ns.Planner and ns.Planner.RunGroupCheck then
-                                        ns.Planner.RunGroupCheck(Kit.Bool(ns.Ask(IsShiftKeyDown)) == true)
-                                    end
-                                end },
                             { kind = "action", key = "presetSolo",
                                 text = function() return ns:L("PRESET_SOLO") end,
                                 tip = function() return ns:L("TIP_PRESET_SOLO") end,
@@ -796,6 +808,7 @@ local function ensureWindow()
                             boardCheck("keepTargetCell", "OPT_KEEP_TARGET_CELL"),
                             boardCheck("showPets", "OPT_SHOW_PETS"),
                             boardCheck("growUp", "OPT_GROW_UP"),
+                            boardCheck("raidSideBySide", "OPT_RAID_SIDE"),
                             { kind = "toggle", key = "fade",
                                 text = function() return ns:L("OPT_FADE") end,
                                 get = function() return BayzUI_BuffDispelDB and BayzUI_BuffDispelDB.fade and true or false end,
@@ -865,12 +878,25 @@ local function ensureWindow()
                                     if ns.UpdateSpellbookPanel then ns:UpdateSpellbookPanel() end
                                 end },
                             { kind = "action", key = "spellsByLevel", tone = "green",
-                                text = function() return ns:L("BTN_SPELLS_BY_LEVEL") end,
+                                text = function()
+                                    local n = learnableCount()
+                                    local base = ns:L("BTN_SPELLS_BY_LEVEL")
+                                    return n > 0 and (base .. " |cffFFD83A(+" .. tostring(n) .. ")|r") or base
+                                end,
                                 run = function() if ns.ToggleSpellsByLevel then ns:ToggleSpellsByLevel() end end },
                             { kind = "action", key = "groupCheck",
                                 text = function() return ns:L("BTN_RUN_GROUP_CHECK") end,
+                                tip = function() return ns:L("CHECK_TIP") end,
                                 run = function()
-                                    if ns.Planner and ns.Planner.RunGroupCheck then ns.Planner.RunGroupCheck(false) end
+                                    if ns.Planner and ns.Planner.RunGroupCheck then
+                                        ns.Planner.RunGroupCheck(Kit.Bool(ns.Ask(IsShiftKeyDown)) == true)
+                                    end
+                                end },
+                            { kind = "action", key = "createMacros",
+                                text = function() return ns:L("BTN_CREATE_MACROS") end,
+                                tip = function() return ns:L("TIP_CREATE_MACROS") end,
+                                run = function()
+                                    if ns.Sequence and ns.Sequence.CreateGeneralMacros then ns.Sequence.CreateGeneralMacros() end
                                 end },
                             { kind = "action", key = "expandAll",
                                 text = function() return ns:L("BTN_EXPAND") end,

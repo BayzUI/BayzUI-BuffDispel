@@ -244,6 +244,13 @@ function Book.Rebuild()
             local group = learnedRanks(def.groupRanks, false, level)
             local firstName, _, firstIcon = Book.Info(def.ranks[1].id)
             local top = single[#single]
+            local rankLvlById = {}
+            for idx, row in ipairs(def.ranks or {}) do
+                rankLvlById[row.id] = row.learnedLvl or row.rank or idx
+            end
+            for idx, row in ipairs(def.groupRanks or {}) do
+                rankLvlById[row.id] = row.learnedLvl or (50 + (row.rank or idx))
+            end
             local d = {
                 key = def.key, data = def, defaultSlot = def.defaultSlot or 1,
                 isSelfOnly = def.isSelfOnly, manaUsersOnly = def.manaUsersOnly,
@@ -257,6 +264,7 @@ function Book.Rebuild()
                 highestSingle = top, highestGroup = group[#group],
                 isLearned = #single > 0,
                 ids = allIDs(def, {}),
+                rankLvlById = rankLvlById,
             }
             buffs[#buffs + 1] = d
             byKey[d.key] = d

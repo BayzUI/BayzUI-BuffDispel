@@ -256,6 +256,7 @@ function Auras.ReadBuffs(unit, defs, out)
     out.present = wipeTable(out.present or {})
     out.expiring = wipeTable(out.expiring or {})
     out.minLeft = wipeTable(out.minLeft or {})
+    out.bestRankLvl = wipeTable(out.bestRankLvl or {})
     out.mineMain = nil
     out.otherMain = wipeTable(out.otherMain or {})
     out.mineTactical = false
@@ -311,6 +312,8 @@ function Auras.ReadBuffs(unit, defs, out)
                 end
             end
         else
+            local bestRankLvl
+            local rankMap = def.rankLvlById
             for id in pairs(def.ids) do
                 local s = seen[id]
                 if s then
@@ -318,11 +321,15 @@ function Auras.ReadBuffs(unit, defs, out)
                     mine = mine or s.mine
                     local left = (s.expires and s.expires > 0) and (s.expires - now) or math.huge
                     if not best or left > best then best = left end
+                    if rankMap and rankMap[id] and (not bestRankLvl or rankMap[id] > bestRankLvl) then
+                        bestRankLvl = rankMap[id]
+                    end
                     if def.minCharges and (s.charges or 0) > 0 and s.charges <= def.minCharges then
                         lowCharges = true
                     end
                 end
             end
+            if bestRankLvl then out.bestRankLvl[def.key] = bestRankLvl end
         end
         if def.isMainBlessing then
 
@@ -349,6 +356,120 @@ function Auras.ReadBuffs(unit, defs, out)
     end
     if unit == "player" then Auras.SnapshotPlayerBuffs(defs, out) end
     return true
+end
+
+local SLEEPING_BAG_ITEM = 211527
+local SLEEPING_BAG_BUFF = 429959
+local SLEEPING_BAG_RESTING = 429960
+local SLEEPING_BAG_MAX_STACKS = 3
+ns.SLEEPING_BAG_ITEM_ID = SLEEPING_BAG_ITEM
+
+local function bagOnlyItemCount(itemID)
+    local fn = ns.Api("C_Item", "GetItemCount", "GetItemCount")
+    if not fn then return 0 end
+    local ok, cnt = pcall(fn, itemID, false, false, false, false)
+    if not ok then ok, cnt = pcall(fn, itemID, false) end
+    cnt = ok and Kit.Num(cnt) or 0
+    return cnt or 0
+end
+Auras.BagItemCount = bagOnlyItemCount
+
+local playerBuffIDs = {}
+function Auras.PlayerBuffIDs()
+    if Auras.Restricted() then return nil end
+    wipeTable(playerBuffIDs)
+    for i = 1, 40 do
+        if indexSecret("player", i, "HELPFUL") then return nil end
+        local aura = auraByIndex("player", i, "HELPFUL")
+        if not aura then break end
+        local id = Kit.Num(aura.spellId)
+        if id then playerBuffIDs[id] = true end
+    end
+    return playerBuffIDs
+end
+
+function Auras.SleepingBagState()
+    local maxXP = Kit.Num(ns.Ask(_G.UnitXPMax, "player"))
+    local maxLevel = (maxXP ~= nil and maxXP == 0)
+    local bagCount = bagOnlyItemCount(SLEEPING_BAG_ITEM)
+    local inBag = bagCount > 0
+    local active, resting, stacks, remaining = false, false, 0, nil
+    if not Auras.Restricted() then
+        local now = ns.Now()
+        for i = 1, 40 do
+            if indexSecret("player", i, "HELPFUL") then break end
+            local aura = auraByIndex("player", i, "HELPFUL")
+            if not aura then break end
+            local id = Kit.Num(aura.spellId)
+            if id == SLEEPING_BAG_BUFF then
+                active = true
+                local st = Kit.Num(aura.applications)
+                stacks = (st and st > 0) and math.floor(st) or 1
+                local exp = Kit.Num(aura.expirationTime)
+                if exp and exp > 0 then remaining = math.max(0, exp - now) end
+            elseif id == SLEEPING_BAG_RESTING then
+                resting = true
+            end
+        end
+    end
+    local warnSec = math.max(300, (tonumber(ns.Setting("expiringMinutes")) or 3) * 60)
+    local needsRefresh = inBag and (not maxLevel) and (not resting)
+        and ((not active) or stacks < SLEEPING_BAG_MAX_STACKS or (remaining ~= nil and remaining <= warnSec))
+    local state = {
+        inBag = inBag, bagCount = bagCount, active = active, resting = resting,
+        stacks = stacks, remaining = remaining, maxLevel = maxLevel, needsRefresh = needsRefresh,
+    }
+    Auras.sleepingBag = state
+    return state
+end
+
+local sleepBtn
+function Auras.UpdateSleepingBagBanner()
+    if ns.Reminders then ns.Reminders.Queue() end
+    local state = Auras.SleepingBagState()
+    local wantShow = (ns.Setting("sleepingBagReminder") ~= false) and state.needsRefresh == true
+    if not ns.Protectable() then
+        Kit.AfterCombat("BayzUI-BuffDispel.sleepBag", Auras.UpdateSleepingBagBanner)
+        return state
+    end
+    if not wantShow then
+        if sleepBtn and sleepBtn:IsShown() then sleepBtn:Hide() end
+        return state
+    end
+    if not sleepBtn then
+        local parent = (ns.Board and ns.Board.frame) or UIParent
+        local btn = CreateFrame("Button", "BayzUIBuffDispelSleepingBagBtn", parent, "SecureActionButtonTemplate,BackdropTemplate")
+        btn:SetSize(148, 22)
+        btn:SetPoint("TOPLEFT", parent, "BOTTOMLEFT", 0, -4)
+        btn:RegisterForClicks("LeftButtonUp")
+        btn:SetAttribute("useOnKeyDown", false)
+        btn:SetAttribute("type", "macro")
+        btn:SetAttribute("macrotext", "/use item:" .. tostring(SLEEPING_BAG_ITEM))
+        local look = rawget(_G, "BayzUILook")
+        if look and look.Panel then
+            look.Panel(btn, "card")
+        elseif btn.SetBackdrop then
+            btn:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+            btn:SetBackdropColor(0.08, 0.12, 0.16, 0.92)
+            btn:SetBackdropBorderColor(0.88, 0.68, 0.24, 0.95)
+        end
+        local txt = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        txt:SetPoint("CENTER", 0, 0)
+        btn.txt = txt
+        btn:SetScript("OnEnter", function(self)
+            if GameTooltip then
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                GameTooltip:SetText(ns:L("SLEEP_BAG_TITLE"), 1, 0.85, 0.25, 1, true)
+                GameTooltip:AddLine(ns:L("SLEEP_BAG_TIP"), 0.85, 0.90, 0.95, true)
+                GameTooltip:Show()
+            end
+        end)
+        btn:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+        sleepBtn = btn
+    end
+    sleepBtn.txt:SetText(string.format(ns:L("SLEEP_BAG_BTN"), state.stacks or 0, SLEEPING_BAG_MAX_STACKS))
+    sleepBtn:Show()
+    return state
 end
 
 local neverCleanseCache, neverCleanseRef1, neverCleanseRef2

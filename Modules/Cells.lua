@@ -591,7 +591,48 @@ function Cells.ApplyAll()
             Cells.Apply(cell)
         end
     end
+    if Cells.SyncMacroProxies then Cells.SyncMacroProxies() end
     if ns.Board and ns.Board.RefreshAll then ns.Board.RefreshAll() end
+    return true
+end
+
+local mainProxyBtn, targetProxyBtn
+local function ensureMacroProxy(name)
+    local btn = _G[name]
+    if not btn then
+        btn = CreateFrame("Button", name, UIParent, "SecureActionButtonTemplate")
+        btn:SetSize(1, 1)
+        btn:Hide()
+        btn:RegisterForClicks("AnyUp", "AnyDown")
+        btn:SetAttribute("type", "macro")
+    end
+    return btn
+end
+
+function Cells.SyncMacroProxies()
+    if not ns.Protectable() then return false end
+    mainProxyBtn = mainProxyBtn or ensureMacroProxy("BayzUIBuffDispelMainTap")
+    targetProxyBtn = targetProxyBtn or ensureMacroProxy("BayzUIBuffDispelTargetTap")
+    local mainText, targetText = "", ""
+    local cleansePick, buffPick
+    for _, cell in ipairs(Cells.list) do
+        local unit = Cells.Unit(cell)
+        local mtext = cell._attrs and cell._attrs.macrotext1
+        if unit and type(mtext) == "string" and mtext ~= "" then
+            if unit == "target" then
+                if targetText == "" then targetText = mtext end
+            elseif cell.bzRole == "CLEANSE" then
+                local st = ns.Planner and ns.Planner.states and ns.Planner.states[unit]
+                if not cleansePick and st and st.debuffs and #st.debuffs > 0 then cleansePick = mtext end
+            elseif cell.bzRole == "BUFF" then
+                local st = ns.Planner and ns.Planner.states and ns.Planner.states[unit]
+                if not buffPick and st and st.plan and st.plan.primaryMissing then buffPick = mtext end
+            end
+        end
+    end
+    mainText = cleansePick or buffPick or ""
+    pcall(mainProxyBtn.SetAttribute, mainProxyBtn, "macrotext", mainText)
+    pcall(targetProxyBtn.SetAttribute, targetProxyBtn, "macrotext", targetText)
     return true
 end
 

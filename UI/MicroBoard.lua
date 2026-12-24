@@ -27,6 +27,7 @@ local MEDIA_PATH = ns.MEDIA_PATH
 local DEFAULT_SLOT_ICON = "Interface\\Icons\\Spell_Holy_MagicalSentry"
 local BACKDROP = BackdropTemplateMixin and "BackdropTemplate" or nil
 local TITLE_H, FOOT_H = 28, 6
+local SIDE_GAP = 12
 
 local hoverUI = false
 local draggingTitle = false
@@ -1671,7 +1672,10 @@ function TacticalUnitBoard.Build()
         local db = ns.DB()
         if not db or Kit.InCombat() then return end
         local x = select(1, GetCursorPosition()) / (board:GetEffectiveScale() or 1)
-        local width = math.max(165, math.min(900, math.floor((self.startW or 200) + x - (self.startX or x) + 0.5)))
+        local width = math.max(165, math.min(board.bzSide and 1800 or 900, math.floor((self.startW or 200) + x - (self.startX or x) + 0.5)))
+        if board.bzSide then
+            width = math.max(165, math.floor((width - 16 - SIDE_GAP) / 2) + 16)
+        end
         local size = ns:GetCellSize()
         local cols = math.max(1, math.min(10, math.floor((width - 16) / (size + 4))))
         if final or db.manualWidth ~= width or db.columns ~= cols then
@@ -1775,6 +1779,18 @@ local function boardWidth()
     return math.max(165, w)
 end
 
+-- Raid boards put the two sections next to each other; with one folded or missing the board stays one column.
+function TacticalUnitBoard.SideBySide()
+    local db = ns.DB()
+    if not db or db.raidSideBySide == false or db.barCollapsed == true then return false end
+    if ns.Ask(IsInRaid) ~= true then return false end
+    local collapsed = type(db.collapsedGroups) == "table" and db.collapsedGroups or {}
+    for _, key in ipairs(DEFAULT_SECTION_ORDER) do
+        if collapsed[key] or not ns.Cells.sections[key] or not TacticalUnitBoard.SectionWanted(key) then return false end
+    end
+    return true
+end
+
 local function setShown(f, shown)
     if not f then return end
     if shown then f:Show() else f:Hide() end
@@ -1784,11 +1800,14 @@ function TacticalUnitBoard.LayoutNow()
     local board = TacticalUnitBoard.frame
     local db = ns.DB()
     if not board or not db or not ns.Protectable() then return end
-    local width = boardWidth()
+    local sectionW = boardWidth()
+    local side = TacticalUnitBoard.SideBySide()
+    local width = side and (2 * (sectionW - 16) + 16 + SIDE_GAP) or sectionW
+    board.bzSide, board.bzSectionW = side, sectionW
     local growUp = db.growUp and true or false
     local barCollapsed = db.barCollapsed == true
     local collapsed = type(db.collapsedGroups) == "table" and db.collapsedGroups or {}
-    local elements = {}
+    local columns = { {} }
     local loose = {}
     TacticalUnitBoard.prepareSectionOrder()
     for _, key in ipairs(sectionOrder) do
@@ -1796,10 +1815,12 @@ function TacticalUnitBoard.LayoutNow()
         local bar = board.sectionBars[key]
         local wanted = (not barCollapsed) and section and TacticalUnitBoard.SectionWanted(key)
         local open = wanted and not collapsed[key]
+        if side and #columns[#columns] > 0 then columns[#columns + 1] = {} end
+        local elements = columns[#columns]
         setShown(bar, wanted)
         setShown(bar.spacer, wanted)
         if wanted then
-            bar.spacer:SetWidth(width - 16)
+            bar.spacer:SetWidth(sectionW - 16)
             elements[#elements + 1] = { bar.spacer, #elements == 0 and 4 or 5 }
         end
         for _, h in ipairs(section and section.headers or {}) do
@@ -1841,7 +1862,10 @@ function TacticalUnitBoard.LayoutNow()
     end
     titleBar:ClearAllPoints()
     bg:ClearAllPoints()
-    for _, e in ipairs(elements) do e[1]:ClearAllPoints() end
+    for _, elements in ipairs(columns) do
+        for _, e in ipairs(elements) do e[1]:ClearAllPoints() end
+    end
+    local function columnX(c) return 8 + (c - 1) * (sectionW - 16 + SIDE_GAP) end
     if barCollapsed then
         titleBar:SetPoint("TOPLEFT", board, "TOPLEFT")
         titleBar:SetPoint("TOPRIGHT", board, "TOPRIGHT")
@@ -1849,18 +1873,21 @@ function TacticalUnitBoard.LayoutNow()
         bg:SetPoint("BOTTOMRIGHT", titleBar, "BOTTOMRIGHT")
     elseif growUp then
 
-        local below = nil
-        for i = #elements, 1, -1 do
-            local f = elements[i][1]
-            if below then
-                f:SetPoint("BOTTOMLEFT", below, "TOPLEFT", 0, elements[i + 1][2])
-            else
-                f:SetPoint("BOTTOMLEFT", board, "TOPLEFT", 8, 2)
+        for c, elements in ipairs(columns) do
+            local below = nil
+            for i = #elements, 1, -1 do
+                local f = elements[i][1]
+                if below then
+                    f:SetPoint("BOTTOMLEFT", below, "TOPLEFT", 0, elements[i + 1][2])
+                else
+                    f:SetPoint("BOTTOMLEFT", board, "TOPLEFT", columnX(c), 2)
+                end
+                below = f
             end
-            below = f
         end
-        if below then
-            titleBar:SetPoint("BOTTOMLEFT", below, "TOPLEFT", -8, elements[1][2])
+        local first = columns[1][1]
+        if first then
+            titleBar:SetPoint("BOTTOMLEFT", first[1], "TOPLEFT", -8, first[2])
         else
             titleBar:SetPoint("BOTTOMLEFT", board, "TOPLEFT", 0, 0)
         end
@@ -1875,18 +1902,22 @@ function TacticalUnitBoard.LayoutNow()
     else
         titleBar:SetPoint("TOPLEFT", board, "TOPLEFT")
         titleBar:SetPoint("TOPRIGHT", board, "TOPRIGHT")
-        local above = nil
-        for _, e in ipairs(elements) do
-            if above then
-                e[1]:SetPoint("TOPLEFT", above, "BOTTOMLEFT", 0, -e[2])
-            else
-                e[1]:SetPoint("TOPLEFT", board, "BOTTOMLEFT", 8, -e[2])
+        for c, elements in ipairs(columns) do
+            local above = nil
+            for _, e in ipairs(elements) do
+                if above then
+                    e[1]:SetPoint("TOPLEFT", above, "BOTTOMLEFT", 0, -e[2])
+                else
+                    e[1]:SetPoint("TOPLEFT", board, "BOTTOMLEFT", columnX(c), -e[2])
+                end
+                above = e[1]
             end
-            above = e[1]
         end
+        -- both columns hold the same groups and target cell, so the first one gives the height
+        local last = columns[1][#columns[1]]
         bg:SetPoint("TOPLEFT", board, "TOPLEFT")
         bg:SetPoint("RIGHT", board, "RIGHT")
-        bg:SetPoint("BOTTOM", above or board, "BOTTOM", 0, -FOOT_H)
+        bg:SetPoint("BOTTOM", last and last[1] or board, "BOTTOM", 0, -FOOT_H)
         for i, t in ipairs(loose) do
             t:ClearAllPoints()
             t:SetPoint("TOPLEFT", bg, "BOTTOMLEFT", 8 + (i - 1) * (ns:GetCellSize() + 4), -2)
@@ -1906,7 +1937,7 @@ function TacticalUnitBoard.UpdateLabels()
     local db = ns.DB()
     if not board or not db then return end
     local collapsed = type(db.collapsedGroups) == "table" and db.collapsedGroups or {}
-    local width = board:GetWidth() or 200
+    local width = board.bzSectionW or board:GetWidth() or 200
     for key, bar in pairs(board.sectionBars) do
         local count = 0
         for _, cell in ipairs(ns.Cells.list) do
@@ -2021,7 +2052,7 @@ local function tick(_, elapsed)
             busy = true
             local x, y = GetCursorPosition()
             local scale = board:GetEffectiveScale() or 1
-            local cy = y / scale
+            local cx, cy = x / scale, y / scale
             if dragBadge and dragBadge:IsShown() then
                 local s = dragBadge:GetEffectiveScale() or 1
                 dragBadge:ClearAllPoints()
@@ -2032,7 +2063,9 @@ local function tick(_, elapsed)
                 local bar = board.sectionBars[key]
                 if bar and bar:IsShown() and key ~= draggingSection then
                     local top, bottom = bar:GetTop(), bar:GetBottom()
-                    if top and bottom and cy <= top + 6 and cy >= bottom - 6 then
+                    local left, right = bar:GetLeft(), bar:GetRight()
+                    local across = not board.bzSide or (left and right and cx >= left and cx <= right)
+                    if top and bottom and across and cy <= top + 6 and cy >= bottom - 6 then
                         local from
                         for i, k in ipairs(sectionOrder) do if k == draggingSection then from = i break end end
                         if from and from ~= index then

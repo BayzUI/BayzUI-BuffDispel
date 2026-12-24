@@ -268,6 +268,14 @@ function Planner.Plan(unit, state)
         if choice then
             local present = state.present[def.key]
             if present == true and state.expiring[def.key] then present = false end
+            if present == true and ns.Setting("upgradeLowerRankBuff") ~= false and not def.isWeaponImbue then
+                local activeLvl = state.bestRankLvl and state.bestRankLvl[def.key]
+                local wantLvl = choice.rank and choice.rank.learnedLvl
+                if activeLvl and wantLvl and wantLvl > activeLvl then
+                    choice.isRankUpgrade = true
+                    present = false
+                end
+            end
             if def.isMainBlessing and state.mainCovered then present = true end
             choice.present = present
             choice.isMissing = (present == false)

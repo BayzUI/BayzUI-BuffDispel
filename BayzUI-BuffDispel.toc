@@ -1,4 +1,4 @@
-## Interface: 16001
+## Interface: 16001, 16002
 ## Title: BayzUI - Buff & Dispel
 ## Title-enUS: BayzUI - Buff & Dispel
 ## Title-koKR: BayzUI - Buff & Dispel
@@ -50,6 +50,7 @@ Modules\Cells.lua
 Modules\SpellUprank.lua
 Modules\TrainerSpells.lua
 Modules\TalentBuilds.lua
+Modules\Reminders.lua
 UI\MicroBoard.lua
 UI\SpellsByLevel.lua
 UI\OptionsWindow.lua
