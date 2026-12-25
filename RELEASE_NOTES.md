@@ -1,9 +1,11 @@
-# v1.0.5
+# v1.0.6
 
 ### 한국어
-- 수정: 하드코어 서버에서는 죽은 플레이어 칸에 부활 시전을 제안하지 않습니다. 소환수 되살리기는 그대로입니다.
-- 개선: 긴 안내 문구가 여러 줄로 나옵니다.
+- 변경: 처음 설치하면 버프·해제 창이 화면 위쪽에서 반투명하게 시작하고, 주문책 옆 목록은 접혀 있습니다.
+- 새로 설치한 경우, 위치 초기화를 누르면 이 새 기본 위치로 돌아갑니다.
+- 이미 쓰고 계신 분의 위치와 설정은 바뀌지 않습니다.
 
 ### English
-- Fixed: on Hardcore realms dead players no longer show a resurrect click. Reviving pets still works.
-- Improved: long hints now wrap.
+- Changed: on a first install, the buff and dispel board starts near the top of the screen and see-through, and the list beside the spellbook is folded.
+- On a new install, resetting the position returns to this new default place.
+- If you already use this addon, your places and settings stay as they are.
