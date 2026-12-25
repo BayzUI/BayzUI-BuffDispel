@@ -241,6 +241,14 @@ local function select(unit, state, def, levelForRank)
     return Book.SelectRank(def, levelForRank, Planner.GroupOnFor(unit, def, state.classFile), state.isSelf)
 end
 
+-- Hardcore deaths are permanent: no spell brings a player back (pets still can be revived).
+function Planner.PlayersStayDead()
+    local rules = rawget(_G, "C_GameRules")
+    if type(rules) ~= "table" or type(rules.IsHardcoreActive) ~= "function" then return false end
+    local ok, active = pcall(rules.IsHardcoreActive)
+    return ok and active == true
+end
+
 function Planner.Plan(unit, state)
     local plan = { choices = {}, missing = {}, tooLow = {}, order = {} }
     state.plan = plan
@@ -250,7 +258,7 @@ function Planner.Plan(unit, state)
             local m = Book.model
             if unit == "pet" and m.petResurrect then
                 plan.resurrect = m.petResurrect
-            elseif state.isPlayer and m.resurrect then
+            elseif state.isPlayer and m.resurrect and not Planner.PlayersStayDead() then
                 plan.resurrect = m.resurrect
             end
         end

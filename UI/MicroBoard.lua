@@ -1165,7 +1165,7 @@ function TacticalUnitBoard.presentCellTooltip(cell, force)
                 GameTooltip:AddLine(string.format(" %s %s %s", tag, ch.display or ch.castText or "?", stateText), unpack(STYLE.textMain))
                 if ch.isDownranked and ch.rank then
                     GameTooltip:AddLine(string.format("   " .. ns:L("TIP_DOWNRANK_NOTE"), ch.targetLevel or state.level or 1,
-                        ch.rank.minTargetLvl or 1), ACCENT_R, ACCENT_G, ACCENT_B)
+                        ch.rank.minTargetLvl or 1), ACCENT_R, ACCENT_G, ACCENT_B, true)
                 end
                 local reagent = ch.isGroup and ch.rank and ns.Book.GroupReagent(ch.rank.id)
                 if reagent then
@@ -1217,7 +1217,7 @@ function TacticalUnitBoard.presentCellTooltip(cell, force)
     end
     GameTooltip:AddLine(ns:L("TIP_ACTION_ALT_LCLICK_TARGET"), unpack(STYLE.textMuted))
     if Kit.InCombat() and ns.Cells.Stale(cell) then
-        GameTooltip:AddLine(ns:L("TIP_COMBAT_FIXED"), unpack(STYLE.textMuted))
+        GameTooltip:AddLine(ns:L("TIP_COMBAT_FIXED"), STYLE.textMuted[1], STYLE.textMuted[2], STYLE.textMuted[3], true)
     end
     GameTooltip:Show()
 end
