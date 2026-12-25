@@ -1758,10 +1758,12 @@ function TacticalUnitBoard.ResetPosition()
     if db then
         db.boardPoint, db.manualWidth, db.manualHeight = nil, nil, nil
         db.sectionOrder = { "buff", "cleanse" }
+        if db.firstLayout then ns.FirstLayout(db) end
     end
     if not Kit.InCombat() and TacticalUnitBoard.frame then
+        local p = db and db.boardPoint or { "CENTER", "CENTER", -260, 60 }
         TacticalUnitBoard.frame:ClearAllPoints()
-        TacticalUnitBoard.frame:SetPoint("CENTER", UIParent, "CENTER", -260, 60)
+        TacticalUnitBoard.frame:SetPoint(p[1], UIParent, p[2], p[3], p[4])
     end
     ns.Cells.ConfigureHeaders()
     TacticalUnitBoard.Layout()

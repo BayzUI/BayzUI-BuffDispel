@@ -188,10 +188,16 @@ local function copyDefault(v)
     return t
 end
 
+-- First install only: accounts that already have saved settings keep theirs (db.firstLayout marks the new ones).
+function ns.FirstLayout(db)
+    db.boardPoint = { "TOP", "TOPRIGHT", -760, -1 }
+end
+
 function ns:InitializeDatabase()
     local db = _G.BayzUI_BuffDispelDB
     if type(db) ~= "table" then
-        db = {}
+        db = { firstLayout = 1, opacity = 0.3, spellbookDockCollapsed = true }
+        ns.FirstLayout(db)
         _G.BayzUI_BuffDispelDB = db
     end
     for key, value in pairs(ns.DEFAULTS) do
