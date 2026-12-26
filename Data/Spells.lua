@@ -60,10 +60,16 @@ NS.TANK_AURAS = {
 
 NS.WELL_FED_AURAS = {
     [19705] = true, [19706] = true, [19708] = true, [19709] = true, [19710] = true, [19711] = true,
-    [24799] = true, [24870] = true, [25661] = true, [25941] = true,
+    [24799] = true, [24870] = true, [25661] = true, [25694] = true, [25941] = true,
+    [1225778] = true, [1225779] = true, [1225780] = true, [1225782] = true, [1248406] = true,
+    [1248420] = true, [1248421] = true, [1248422] = true, [1248688] = true, [1249519] = true,
+    [1249520] = true, [1249521] = true, [1249523] = true, [1249907] = true, [1249926] = true,
+    [1249927] = true, [1283082] = true, [1294007] = true, [1302064] = true, [1319310] = true,
 }
 NS.FLASK_AURAS = {
     [17626] = true, [17627] = true, [17628] = true, [17629] = true,
+    [1213886] = true, [1213892] = true, [1213897] = true, [1213901] = true,
+    [1293740] = true, [1293741] = true, [1293742] = true, [1293743] = true,
 }
 
 NS.CLASS_DISPELS = {
