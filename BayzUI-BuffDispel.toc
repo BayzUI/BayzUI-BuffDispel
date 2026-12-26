@@ -22,7 +22,7 @@
 ## X-License: GPL-3.0
 ## X-Website: https://github.com/BayzUI/BayzUI-BuffDispel
 ## Author: BayzUI
-## Version: 1.0.6
+## Version: 1.0.7
 ## Category: BayzUI
 ## X-Donate: https://buymeacoffee.com/qqhrqqhr2
 ## IconTexture: Interface\AddOns\BayzUI-BuffDispel\Media\Icon
