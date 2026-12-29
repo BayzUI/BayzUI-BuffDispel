@@ -48,6 +48,7 @@ local function isNewSpell(row)
 end
 
 local NEW_R, NEW_G, NEW_B = 1, 0.82, 0
+local BOOK_R, BOOK_G, BOOK_B = 0.53, 0.74, 1
 
 local function spellLabel(row)
     if isNewSpell(row) and not row.learned then
@@ -128,6 +129,7 @@ function SpellsByLevelUI.FilterView(view, query, learnableOnly)
         availableCost = view.availableCost,
         availableKnownCostCount = view.availableKnownCostCount,
         availableUnknownCostCount = view.availableUnknownCostCount,
+        bookCount = view.bookCount,
         scannedAt = view.scannedAt,
         rows = rows,
         filtered = true,
@@ -151,7 +153,19 @@ local function rowOnEnter(row)
         if data.rank then GameTooltip:AddLine(rankText(data.rank), 0.655, 0.725, 0.773, true) end
         GameTooltip:AddLine(string.format(ns:L("SBL_REQ_LEVEL"), data.level), 0.929, 0.957, 0.969)
     end
-    if data.cost ~= nil then
+    if data.book then
+        GameTooltip:AddLine(ns:L(data.book.quest and "SBL_QUEST_TIP" or "SBL_BOOK_TIP"), BOOK_R, BOOK_G, BOOK_B, true)
+        local item = not data.book.quest and ns.Ask(ns.Api("C_Item", "GetItemNameByID"), data.book[1])
+        if type(item) == "string" and item ~= "" then
+            GameTooltip:AddLine(item, 0.929, 0.957, 0.969, true)
+        elseif not data.book.quest then
+            ns.Ask(ns.Api("C_Item", "RequestLoadItemDataByID"), data.book[1])
+        end
+        local place = ns.TrainerSpells.BookPlace(data.book)
+        if place then
+            GameTooltip:AddLine(string.format(ns:L("SBL_BOOK_FROM"), place), 0.929, 0.957, 0.969, true)
+        end
+    elseif data.cost ~= nil then
         GameTooltip:AddLine(ns:L("SBL_COST") .. ": " .. SpellsByLevelUI.FormatMoney(data.cost), 0.929, 0.957, 0.969)
     else
         GameTooltip:AddLine(ns:L("SBL_COST") .. ": — (" .. ns:L("SBL_COST_UNKNOWN") .. ")", 0.655, 0.725, 0.773)
@@ -251,13 +265,19 @@ local function setupSpellRow(list, row, data)
     row.icon:SetTexture(data.icon or QUESTION_ICON)
 
     local costWidth
-    if data.cost == nil then
+    if data.book then
+        costWidth = 56
+    elseif data.cost == nil then
         costWidth = 22
     else
         costWidth = list.compact and 66 or 92
     end
     row.cost:SetWidth(costWidth)
-    row.cost:SetText(SpellsByLevelUI.FormatMoney(data.cost))
+    if data.book then
+        row.cost:SetText("|cff87bdff" .. ns:L(data.book.quest and "SBL_QUEST" or "SBL_BOOK") .. "|r")
+    else
+        row.cost:SetText(SpellsByLevelUI.FormatMoney(data.cost))
+    end
 
     row.text:ClearAllPoints()
     row.text:SetPoint("LEFT", row.icon, "RIGHT", 6, 0)
@@ -274,6 +294,10 @@ local function setupSpellRow(list, row, data)
         row:SetAlpha(0.45)
         row.text:SetTextColor(0.655, 0.725, 0.773)
         row.icon:SetDesaturated(true)
+    elseif data.book then
+        row:SetAlpha(1)
+        row.text:SetTextColor(BOOK_R, BOOK_G, BOOK_B)
+        row.icon:SetDesaturated(false)
     elseif isNewSpell(data) then
         row:SetAlpha(1)
         row.text:SetTextColor(NEW_R, NEW_G, NEW_B)
@@ -428,7 +452,7 @@ function SpellsByLevelUI.RenderList(list, view)
     end
 end
 
-local function summaryText(view)
+local function trainerSummary(view)
     if not view.hasData then return "" end
     if view.availableCount > 0 then
         local knownCount = tonumber(view.availableKnownCostCount) or 0
@@ -442,6 +466,14 @@ local function summaryText(view)
     end
     return ns:L("SBL_SUMMARY_NONE")
 end
+
+local function summaryText(view)
+    local text = trainerSummary(view)
+    local books = tonumber(view.bookCount) or 0
+    if books > 0 then text = text .. " · " .. string.format(ns:L("SBL_SUMMARY_BOOKS"), books) end
+    return text
+end
+SpellsByLevelUI.SummaryText = summaryText
 
 function ns:CreateSpellsByLevelWindow()
     if self.spellsByLevelFrame then return self.spellsByLevelFrame end

@@ -97,6 +97,57 @@ local function rankNumber(rankText)
 end
 TrainerSpells.RankNumber = rankNumber
 
+-- Ranks no class trainer teaches: spellID = { book item, area IDs it comes from, quest = learned by a quest }.
+-- No areas: nobody has been seen with the book in this game yet (checked 2026-12-29), so the rank stays out of the
+-- lists until it is learned. Add areas only when the book was seen to drop there in this game
+-- (28612, 29228, 31016, 31018: listed for open dungeons in the current item data, 2026-12-29).
+local BOOK_SPELLS = {
+    [1122] = { 9214, "361", quest = true },
+    [10140] = { 0, "2557", quest = true },
+    [18540] = { 4213, "4", quest = true },
+    [19801] = { 16665, "16597" },
+    [21562] = { 17413, "1477,1584" },
+    [21564] = { 17414, "1583,2557,2017" },
+    [21849] = { 17682, "1477,1584,1583,2017,2159" },
+    [21850] = { 17683, "1584,1583,2017,2057" },
+    [23028] = { 18600, "1584,1583,2557,2017,2057,2159" },
+    [25286] = { 21297 },
+    [25288] = { 21299 },
+    [25289] = { 21298 },
+    [25290] = { 21288 },
+    [25291] = { 21289 },
+    [25292] = { 21290 },
+    [25295] = { 21306 },
+    [25296] = { 21307 },
+    [25297] = { 21294 },
+    [25298] = { 21295 },
+    [25299] = { 21296 },
+    [25300] = { 21300 },
+    [25302] = { 21303 },
+    [25304] = { 21214 },
+    [25306] = { 21279 },
+    [25307] = { 21281 },
+    [25309] = { 21282 },
+    [25311] = { 21283 },
+    [25314] = { 21284 },
+    [25315] = { 21285 },
+    [25316] = { 21287 },
+    [25345] = { 21280 },
+    [25357] = { 21291 },
+    [25359] = { 21293 },
+    [25361] = { 21292 },
+    [27683] = { 22393, "1584,1583,2557,2017,2057" },
+    [28271] = { 22739 },
+    [28272] = { 4142, "16", quest = true },
+    [28609] = { 22890 },
+    [28610] = { 22891 },
+    [28612] = { 22897, "2017" },
+    [29228] = { 23320, "1583" },
+    [31016] = { 24102, "1583" },
+    [31018] = { 24101, "1583" },
+}
+TrainerSpells.BOOK_SPELLS = BOOK_SPELLS
+
 local function trainerFn(name)
     local t = _G.C_Trainer
     if type(t) == "table" and type(t[name]) == "function" then return t[name] end
@@ -758,6 +809,28 @@ function TrainerSpells.GetMaxLevel()
     return maxLevel
 end
 
+-- A row the trainer's own window listed is a trainer spell, whatever the table says.
+function TrainerSpells.BookFor(entry)
+    if type(entry) ~= "table" or not entry.builtIn then return nil end
+    return BOOK_SPELLS[entry.spellID]
+end
+
+function TrainerSpells.BookPlace(book)
+    local names = {}
+    for id in ((type(book) == "table" and book[2]) or ""):gmatch("%d+") do
+        local name = ns.Ask(ns.Api("C_Map", "GetAreaInfo"), tonumber(id))
+        if type(name) == "string" and name ~= "" then names[#names + 1] = name end
+    end
+    if #names == 0 then return nil end
+    return table.concat(names, ", ")
+end
+
+-- A rank that cannot be learned in this game yet.
+function TrainerSpells.NotYet(entry)
+    local book = TrainerSpells.BookFor(entry)
+    return book ~= nil and book[2] == nil
+end
+
 local function levelLearned(entry)
     local level = tonumber(entry.level) or 1
     if level > 1 or not entry.spellID then return level end
@@ -779,6 +852,7 @@ function TrainerSpells.BuildView()
         availableCost = 0,
         availableKnownCostCount = 0,
         availableUnknownCostCount = 0,
+        bookCount = 0,
     }
     local data = TrainerSpells.GetClassData()
     view.playerLevel = TrainerSpells.GetPlayerLevel()
@@ -793,9 +867,12 @@ function TrainerSpells.BuildView()
             local level = levelLearned(entry)
             local learned = TrainerSpells.IsEntryLearned(entry, data)
             local talentMissing = entry.reqTalent and not isSpellKnownByID(entry.reqTalent)
-            local availableNow = (not learned) and (not talentMissing) and level <= view.playerLevel
+            local book = (not learned) and TrainerSpells.BookFor(entry) or nil
+            local availableNow = (not learned) and (not book) and (not talentMissing) and level <= view.playerLevel
+            if book and book[2] and level <= view.playerLevel then view.bookCount = view.bookCount + 1 end
             local cost = (entry.cost ~= nil) and tonumber(entry.cost) or nil
-            if level <= view.maxLevel then
+            local notYet = book ~= nil and book[2] == nil
+            if level <= view.maxLevel and not notYet then
                 view.rows[#view.rows + 1] = {
                     name = entry.name,
                     rank = entry.rank,
@@ -807,6 +884,7 @@ function TrainerSpells.BuildView()
                     learned = learned,
                     availableNow = availableNow,
                     builtIn = entry.builtIn and true or false,
+                    book = book,
                 }
             end
             if availableNow then
@@ -831,6 +909,7 @@ function TrainerSpells.CountLearnable(atLevel)
     for _, entry in ipairs(data.spells) do
         if type(entry) == "table" and levelLearned(entry) <= atLevel
             and not (entry.reqTalent and not isSpellKnownByID(entry.reqTalent))
+            and not TrainerSpells.BookFor(entry)
             and not TrainerSpells.IsEntryLearned(entry, data) then
             count = count + 1
         end
@@ -914,8 +993,11 @@ local function decorateSpellTooltip(tip, spellID, show)
             local matches = (entry.spellID == spellID) or (hoveredRank and entryRank == hoveredRank)
                 or (not hoveredRank and not entry.rank)
             if matches then
-                if not TrainerSpells.IsEntryLearned(entry, data) then
-                    tip:AddLine(string.format(ns:L("SBL_TIP_LEARN_AT"), tonumber(entry.level) or 1), 0.361, 0.878, 0.722)
+                if not TrainerSpells.IsEntryLearned(entry, data) and not TrainerSpells.NotYet(entry) then
+                    local text = string.format(ns:L("SBL_TIP_LEARN_AT"), tonumber(entry.level) or 1)
+                    local book = TrainerSpells.BookFor(entry)
+                    if book then text = text .. " · " .. ns:L(book.quest and "SBL_QUEST" or "SBL_BOOK") end
+                    tip:AddLine(text, 0.361, 0.878, 0.722)
                     tagTooltip(tip)
                     added = true
                 end
@@ -928,12 +1010,15 @@ local function decorateSpellTooltip(tip, spellID, show)
     local best
     for _, entry in ipairs(sameName) do
         local num = entry.rankNum or rankNumber(entry.rank)
-        if num and (not hoveredRank or num > hoveredRank) and not TrainerSpells.IsEntryLearned(entry, data) then
-            if not best or num < best.num then best = { num = num, level = tonumber(entry.level) or 1 } end
+        if num and (not hoveredRank or num > hoveredRank) and not TrainerSpells.NotYet(entry)
+            and not TrainerSpells.IsEntryLearned(entry, data) then
+            if not best or num < best.num then best = { num = num, level = tonumber(entry.level) or 1, book = TrainerSpells.BookFor(entry) } end
         end
     end
     if best then
-        tip:AddLine(string.format(ns:L("SBL_TIP_NEXT"), best.num, best.level), 0.361, 0.878, 0.722)
+        local text = string.format(ns:L("SBL_TIP_NEXT"), best.num, best.level)
+        if best.book then text = text .. " · " .. ns:L(best.book.quest and "SBL_QUEST" or "SBL_BOOK") end
+        tip:AddLine(text, 0.361, 0.878, 0.722)
         tagTooltip(tip)
         if show and tip.Show then tip:Show() end
     end
