@@ -288,18 +288,22 @@ function Cells.Build(board)
             local ok, h = pcall(CreateFrame, "Frame", names.prefix .. "G" .. g, board, "SecureGroupHeaderTemplate")
             if ok and h then
                 h.bzSection, h.bzGroup = key, g
+                -- A shown header answers every attribute at once, and before it knows its group it makes a button for
+                -- each raid member. So it stays hidden and empty until all attributes are set.
+                pcall(h.Hide, h)
                 headerAttrs(h, {
                     template = "SecureUnitButtonTemplate", templateType = "Button",
                     point = "LEFT", xOffset = 4, yOffset = 0, columnAnchorPoint = "TOP", columnSpacing = 0,
                     unitsPerColumn = 5, maxColumns = 5, sortMethod = "INDEX", minWidth = 0.1, minHeight = 0.1,
                     initialConfigFunction = Cells.INIT_SNIPPET,
                     showRaid = true, showParty = g == 1, showPlayer = true,
-                    showSolo = g == 1, groupFilter = tostring(g),
+                    showSolo = g == 1, groupFilter = "0",
                 })
 
                 pcall(h.SetAttribute, h, "startingIndex", -(PRECREATE - 1))
                 pcall(h.Show, h)
                 pcall(h.SetAttribute, h, "startingIndex", 1)
+                pcall(h.SetAttribute, h, "groupFilter", tostring(g))
                 section.headers[#section.headers + 1] = h
             end
         end

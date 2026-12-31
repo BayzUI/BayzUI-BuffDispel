@@ -540,6 +540,20 @@ local function styleAuraFont(fs, template, targetSize)
     end
 end
 
+-- What the look of the aura texts is made from: the same text means they need no new font.
+local function auraFontText()
+    local look = rawget(_G, "BayzUILook")
+    local parts = { tostring(look), tostring(type(look) == "table" and look.fontRev or nil) }
+    for _, template in ipairs({ "GameFontHighlightSmall", "GameFontNormalSmall" }) do
+        local font = rawget(_G, template)
+        if type(font) == "table" and type(font.GetFont) == "function" then
+            local ok, path, size, flags = pcall(font.GetFont, font)
+            parts[#parts + 1] = ok and (tostring(path) .. ":" .. tostring(size) .. ":" .. tostring(flags)) or "?"
+        end
+    end
+    return table.concat(parts, "|")
+end
+
 local function auraTexts(cell, ab, badge, level)
     local classBar = ab:CreateTexture(nil, "OVERLAY")
     classBar:SetPoint("TOPLEFT", ab, "TOPLEFT", 2, -2)
@@ -779,9 +793,12 @@ syncAuraTexts = function(cell)
 end
 
 function TacticalUnitBoard.UnitChanged(cell)
-    if ns.Engine and ns.Engine.ForgetCells then ns.Engine.ForgetCells() end
     local unit = ns.Cells.Unit(cell)
-    if unit then
+    -- the group header writes every unit again at each roster event; the roster event itself reads the members
+    local same = cell.bzUnitKnown and cell.bzUnitSeen == unit
+    cell.bzUnitKnown, cell.bzUnitSeen = true, unit
+    if not same and ns.Engine and ns.Engine.ForgetCells then ns.Engine.ForgetCells() end
+    if unit and not same then
         local state = ns.Planner.State(unit)
         ns.Auras.ReadUnit(unit, state)
         if cell.bzTarget then state.eligible = ns.Auras.TargetEligible() end
@@ -790,6 +807,7 @@ function TacticalUnitBoard.UnitChanged(cell)
     for _, ac in pairs(cell.overlays or {}) do
         if ac then containerUnit(cell, ac, unit) end
     end
+    if same then return end
     Kit.Defer(cell, function() TacticalUnitBoard.RefreshCell(cell) end)
 end
 
@@ -1940,13 +1958,14 @@ function TacticalUnitBoard.UpdateLabels()
     if not board or not db then return end
     local collapsed = type(db.collapsedGroups) == "table" and db.collapsedGroups or {}
     local width = board.bzSectionW or board:GetWidth() or 200
-    for key, bar in pairs(board.sectionBars) do
-        local count = 0
-        for _, cell in ipairs(ns.Cells.list) do
-            if cell.bzSection == key and cell:IsShown() and ns.Cells.Unit(cell) and not (cell.bzTarget and cell._isEmptySlot) then
-                count = count + 1
-            end
+    local counts = {}
+    for _, cell in ipairs(ns.Cells.list) do
+        if cell:IsShown() and not (cell.bzTarget and cell._isEmptySlot) and ns.Cells.Unit(cell) then
+            counts[cell.bzSection] = (counts[cell.bzSection] or 0) + 1
         end
+    end
+    for key, bar in pairs(board.sectionBars) do
+        local count = counts[key] or 0
         local base = (collapsed[key] and ">  " or "v  ") .. TacticalUnitBoard.resolveSectionGroupLabel(key) .. "  |  " .. count
         local suffix = ""
         if key == "buff" then
@@ -2177,12 +2196,16 @@ function TacticalUnitBoard.Wake()
 end
 
 function TacticalUnitBoard.RefreshAll()
+    local fontText = auraFontText()
     for _, cell in ipairs(ns.Cells.list) do
         if cell:IsShown() or ns.Cells.Unit(cell) ~= nil or not cell._isEmptySlot then
             if ns.Protectable() then TacticalUnitBoard.EnsureAuraDisplay(cell) end
             for _, part in ipairs(cell._ezAuraParts or {}) do
-                styleAuraFont(part.name, "GameFontHighlightSmall", 9)
-                styleAuraFont(part.badge, "GameFontNormalSmall", 8)
+                if part.fontText ~= fontText then
+                    part.fontText = fontText
+                    styleAuraFont(part.name, "GameFontHighlightSmall", 9)
+                    styleAuraFont(part.badge, "GameFontNormalSmall", 8)
+                end
             end
             TacticalUnitBoard.RefreshCell(cell)
             TacticalUnitBoard.RefreshTooltip(cell)

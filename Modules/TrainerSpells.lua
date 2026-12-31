@@ -765,7 +765,20 @@ local function buildKnownIndex()
 end
 TrainerSpells.BuildKnownIndex = buildKnownIndex
 
+-- The game draws an open spell tooltip again several times a second: keep the class list for a moment.
+local TIP_KEEP = 2
+local tipData, tipDataAt
+
+local function tooltipClassData()
+    local now = GetTime()
+    if not tipDataAt or now - tipDataAt >= TIP_KEEP then
+        tipData, tipDataAt = TrainerSpells.GetClassData(), now
+    end
+    return tipData
+end
+
 function TrainerSpells.InvalidateKnown()
+    tipData, tipDataAt = nil, nil
     Kit.CancelJob(JOB_KEY)
     Kit.Job(JOB_KEY, function()
         local index = buildKnownIndex()
@@ -976,7 +989,7 @@ local function decorateSpellTooltip(tip, spellID, show)
     if not bzTipsOn() then return end
     spellID = plain(spellID)
     if type(spellID) ~= "number" or not isDecoratableTooltip(tip) then return end
-    local data = TrainerSpells.GetClassData()
+    local data = tooltipClassData()
     if not data then return end
     local name = spellNameByID(spellID)
     if type(name) ~= "string" then return end

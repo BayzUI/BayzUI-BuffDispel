@@ -141,8 +141,12 @@ function Engine.Replan(unit)
     local state = ns.Planner.states[unit]
     if state then
         ns.Planner.Plan(unit, state)
-        state.planSig = state.exists and planSig(state.plan) or "-"
+        local sig = state.exists and planSig(state.plan) or "-"
+        local changed = sig ~= state.planSig
+        state.planSig = sig
+        return changed
     end
+    return false
 end
 
 local combatFlushQueued = false
@@ -190,31 +194,25 @@ end
 
 function Engine.Flush()
     if not Engine.started then return end
-    local changed, all = {}, false
+    local changed = {}
+    -- a full rebuild is waiting: it draws every cell itself
+    local redraw = Kit.InCombat() or not ns.Cells.pendingAll
     local units = {}
     for unit in pairs(Engine.dirty) do units[#units + 1] = unit end
     Engine.dirty = {}
     for _, unit in ipairs(units) do
-        if Engine.Rescan(unit, true) then changed[unit] = true end
+        if Engine.Rescan(unit, redraw) then changed[unit] = true end
     end
 
     if not Kit.InCombat() and ns.Planner.UpdateGroupBuffs(boardUnitsNow()) then
         for unit in pairs(Engine.watched) do
             local s = ns.Planner.states[unit]
-            if s and s.exists then
-                Engine.Replan(unit)
-                Engine.ForUnitCells(unit, ns.Board.RefreshCell)
-            end
+            if s and s.exists and Engine.Replan(unit) then changed[unit] = true end
         end
-        all = true
     end
 
     if not Kit.InCombat() then
-        if all then
-            ns.Cells.Dirty()
-        elseif next(changed) then
-            ns.Cells.Dirty(changed)
-        end
+        if next(changed) then ns.Cells.Dirty(changed) end
         ns.Board.UpdateLabels()
     end
 end
@@ -369,7 +367,40 @@ function Engine.UpdateAuraSounds(force)
     Engine.soundsDirty = false
 end
 
-local function rosterChanged()
+-- Who is where, as one text; nil when a member can't be read (then everything is built again).
+function Engine.RosterText()
+    local own, raid, raidPets = Engine.BoardUnits()
+    local parts = { raid[1] and "raid" or "group", tostring(ns.Cells.PetRoom()) }
+    for _, list in ipairs({ own, raid, raidPets }) do
+        for _, unit in ipairs(list) do
+            if unit ~= "target" then
+                local exists = Kit.Bool(ns.Ask(UnitExists, unit))
+                local guid = exists and Kit.Str(ns.Ask(UnitGUID, unit)) or nil
+                if exists == nil or (exists and not guid) then return nil end
+                parts[#parts + 1] = guid or "-"
+            end
+        end
+    end
+    local info = _G.GetRaidRosterInfo
+    if raid[1] and type(info) == "function" then
+        for i = 1, #raid do
+            local ok, _, _, subgroup = pcall(info, i)
+            parts[#parts + 1] = tostring(ok and Kit.Num(subgroup) or nil)
+        end
+    end
+    return table.concat(parts, ",")
+end
+
+local rosterText
+local function rosterChanged(force)
+    -- The game sends this event also when only a role, a zone or a connection changed: then the cells stay as they
+    -- are and the members are read again.
+    local text = Engine.RosterText()
+    if force ~= true and text and text == rosterText then
+        Engine.MarkAll()
+        return
+    end
+    rosterText = text
     Engine.ForgetCells()
     Engine.UpdateWatched()
     for unit, s in pairs(ns.Planner.states) do
@@ -416,11 +447,13 @@ end
 handlers.PLAYER_ENTERING_WORLD = function()
     if not Engine.started then return end
     ns.Auras.ForgetRestriction()
-    rosterChanged()
+    rosterChanged(true)
 end
 
+local function rosterEvent() rosterChanged() end
+
 handlers.GROUP_ROSTER_UPDATE = function()
-    Kit.Defer("BayzUI-BuffDispel.roster", rosterChanged)
+    Kit.Defer("BayzUI-BuffDispel.roster", rosterEvent)
 end
 
 handlers.UNIT_PET = function(unit)
@@ -429,7 +462,7 @@ handlers.UNIT_PET = function(unit)
 
         Kit.Defer("BayzUI-BuffDispel.spells", Engine.SpellsChanged)
     end
-    Kit.Defer("BayzUI-BuffDispel.roster", rosterChanged)
+    Kit.Defer("BayzUI-BuffDispel.roster", rosterEvent)
 end
 
 handlers.PLAYER_TARGET_CHANGED = function()
@@ -533,8 +566,11 @@ handlers.BAG_UPDATE_DELAYED = function()
         ns.Board.UpdateLabels()
         if ns.Auras and ns.Auras.UpdateSleepingBagBanner then pcall(ns.Auras.UpdateSleepingBagBanner) end
         if not Kit.InCombat() and ns.Planner.UpdateGroupBuffs(boardUnitsNow()) then
-            for unit in pairs(Engine.watched) do Engine.Replan(unit) end
-            ns.Cells.Dirty()
+            local changed = {}
+            for unit in pairs(Engine.watched) do
+                if Engine.Replan(unit) then changed[unit] = true end
+            end
+            if next(changed) then ns.Cells.Dirty(changed) end
         end
     end)
 end

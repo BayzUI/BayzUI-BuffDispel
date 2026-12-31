@@ -47,17 +47,21 @@ function Uprank.slots()
     return list
 end
 
-function Uprank.findLowerRankSlots(newID)
+-- Only the rank that was the top one until now is replaced. Ranks below it were put on
+-- the bars on purpose (a cheap heal, for example) and stay. `lowest` reaches further down
+-- when several ranks were learned at once.
+function Uprank.findLowerRankSlots(newID, lowest)
     local name = Uprank.spellName(newID)
     local newRank = Uprank.rankNumber(newID)
     if not name or not newRank then return {} end
+    lowest = lowest or newRank - 1
     local found = {}
     for _, slot in ipairs(Uprank.slots()) do
         local ok, kind, id = pcall(GetActionInfo, slot)
         kind, id = ok and Kit.Str(kind) or nil, ok and Kit.Num(id) or nil
         if kind == "spell" and id and id ~= newID and Uprank.spellName(id) == name then
             local oldRank = Uprank.rankNumber(id)
-            if oldRank and oldRank < newRank then found[#found + 1] = slot end
+            if oldRank and oldRank < newRank and oldRank >= lowest then found[#found + 1] = slot end
         end
     end
     return found, name, newRank
@@ -91,9 +95,9 @@ local function cursorMatchesSpell(newID)
     return false, curKind
 end
 
-function Uprank.applySpell(newID)
+function Uprank.applySpell(newID, lowest)
     if not Uprank.isKnown(newID) or not Uprank.canEditBars() then return 0 end
-    local found, name, newRank = Uprank.findLowerRankSlots(newID)
+    local found, name, newRank = Uprank.findLowerRankSlots(newID, lowest)
     if #found == 0 then return 0 end
     local pickup = ns.Api("C_Spell", "PickupSpell", "PickupSpell")
     if type(pickup) ~= "function" then return 0 end
@@ -125,7 +129,20 @@ function Uprank.flushQueue()
     if not Uprank.canEditBars() then return end
     local pending = queued
     queued = {}
-    for spellID in pairs(pending) do Kit.SafeCall(Uprank.applySpell, spellID) end
+    local families = {}
+    for spellID in pairs(pending) do
+        local name, rank = Uprank.spellName(spellID), Uprank.rankNumber(spellID)
+        if name and rank and Uprank.isKnown(spellID) then
+            local family = families[name]
+            if not family then
+                families[name] = { top = spellID, topRank = rank, lowest = rank - 1 }
+            else
+                if rank > family.topRank then family.top, family.topRank = spellID, rank end
+                if rank - 1 < family.lowest then family.lowest = rank - 1 end
+            end
+        end
+    end
+    for _, family in pairs(families) do Kit.SafeCall(Uprank.applySpell, family.top, family.lowest) end
 end
 
 function Uprank.onSpellLearned(spellID)
