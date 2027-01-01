@@ -1,9 +1,11 @@
-# v1.0.9
+# v1.0.10
 
 ### 한국어
-- 수정: 레벨별 스킬 목록에서 책이나 퀘스트로 배우는 스킬을 교관에게 배울 수 있는 것으로 세지 않습니다. 이런 스킬은 파란색 "책" 또는 "퀘스트"로 표시합니다.
-- 변경: 게임에서 아직 확인되지 않은 책 스킬은 배우기 전까지 목록에 나오지 않습니다.
+- 변경: 40인 공격대에서 칸을 훨씬 적게 만들고, 인원이 그대로면 다시 만들지 않아 더 가볍습니다.
+- 수정: 새 등급을 배우면 바로 전 최고 등급만 바뀝니다. 일부러 올려 둔 낮은 등급은 그대로 둡니다.
+- 변경: 주문 툴팁을 띄워 둘 때의 부담을 줄였습니다.
 
 ### English
-- Fixed: the spells by level list no longer counts spells learned from a book or a quest as trainable. They now show a blue "book" or "quest" label.
-- Changed: book spells not yet confirmed in the game stay out of the list until you learn them.
+- Changed: far fewer cells are made in 40-player raids, and they are not rebuilt while the raid stays the same.
+- Fixed: learning a new rank replaces only the previous top rank on your bars. Lower ranks you placed on purpose stay.
+- Changed: open spell tooltips take less work.
